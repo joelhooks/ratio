@@ -72,7 +72,7 @@ const pauseLine = ({ jobId, reason, wantedBy }: EventOf<"JobPaused">) =>
 const idleKey = Match.type<IdleCard>().pipe(
   Match.tag("Kept", ({ jobId }) => `kept for ${jobId}, the next to start`),
   Match.tag("Settling", ({ jobId }) => `settling before ${jobId} starts`),
-  Match.tag("NoUse", () => "no job can use it"),
+  Match.tag("NoUse", () => "no job can use more"),
   Match.exhaustive
 );
 
