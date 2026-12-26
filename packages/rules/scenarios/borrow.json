@@ -1,0 +1,26 @@
+{
+  "title": "A guest borrows the studio's idle cards",
+  "about": "The guest has all 4. The studio needs 3, so the guest keeps 1 until the studio is done.",
+  "cards": 4,
+  "jobs": [
+    {
+      "id": "guest",
+      "tenant": "guest",
+      "minimum": 1,
+      "maximum": 4,
+      "priority": 1,
+      "frame": 2,
+      "work": 178
+    },
+    {
+      "id": "studio",
+      "tenant": "studio",
+      "minimum": 3,
+      "maximum": 3,
+      "priority": 5,
+      "arrives": 11,
+      "frame": 3,
+      "work": 90
+    }
+  ]
+}

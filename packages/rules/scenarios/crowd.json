@@ -1,0 +1,27 @@
+{
+  "title": "40 jobs from 4 tenants on 8 cards",
+  "about": "Studio jobs come first, then the lab and guests, and the model takes what is left.",
+  "cards": 8,
+  "crowd": {
+    "jobs": 40,
+    "seed": 7,
+    "tenants": [
+      {
+        "id": "studio",
+        "priority": 3
+      },
+      {
+        "id": "lab",
+        "priority": 2
+      },
+      {
+        "id": "guest",
+        "priority": 2
+      },
+      {
+        "id": "model",
+        "priority": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+packages:
+  - packages/*
+
+verifyDepsBeforeRun: error
+
+allowBuilds:
+  msgpackr-extract: false

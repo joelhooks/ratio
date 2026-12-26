@@ -1,0 +1,43 @@
+{
+  "title": "A guest with the evening to itself",
+  "about": "The guest may run from 1h to 3h and outranks the model then, until its 200 card-minutes run out.",
+  "cards": 4,
+  "until": 200,
+  "tenants": [
+    {
+      "id": "guest",
+      "quota": {
+        "cardMinutes": 200,
+        "every": 1440
+      },
+      "windows": [
+        {
+          "from": 60,
+          "to": 180,
+          "priority": 5
+        }
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "id": "model",
+      "tenant": "model",
+      "minimum": 4,
+      "maximum": 4,
+      "pausable": true,
+      "priority": 2,
+      "settle": 10,
+      "frame": 2
+    },
+    {
+      "id": "guest",
+      "tenant": "guest",
+      "minimum": 1,
+      "maximum": 4,
+      "priority": 1,
+      "arrives": 20,
+      "frame": 3
+    }
+  ]
+}

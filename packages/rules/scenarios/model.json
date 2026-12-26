@@ -1,0 +1,45 @@
+{
+  "title": "A model that needs all 4 cards or none",
+  "about": "It waits for 10 quiet minutes before it starts, and stops when studio work arrives.",
+  "cards": 4,
+  "until": 150,
+  "jobs": [
+    {
+      "id": "film",
+      "tenant": "studio",
+      "minimum": 2,
+      "maximum": 4,
+      "priority": 5,
+      "work": 60
+    },
+    {
+      "id": "model",
+      "tenant": "model",
+      "minimum": 4,
+      "maximum": 4,
+      "pausable": true,
+      "priority": 1,
+      "settle": 10,
+      "arrives": 5,
+      "frame": 2
+    },
+    {
+      "id": "poster",
+      "tenant": "studio",
+      "minimum": 2,
+      "maximum": 4,
+      "priority": 5,
+      "arrives": 21,
+      "work": 40
+    },
+    {
+      "id": "trailer",
+      "tenant": "studio",
+      "minimum": 2,
+      "maximum": 4,
+      "priority": 5,
+      "arrives": 81,
+      "work": 80
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "name": "ratio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fair shares of a few GPUs. Jobs borrow idle cards and give them back when something more important needs them.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm --recursive run build",
+    "check": "pnpm run typecheck && pnpm run lint",
+    "fix": "oxlint --fix && oxfmt .",
+    "lint": "oxlint && oxfmt --check .",
+    "prepare": "effect-tsgo patch",
+    "test": "vitest run && pnpm --recursive run test",
+    "try": "node packages/rules/try/main.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit -p tsconfig.json && pnpm --recursive run typecheck"
+  },
+  "devDependencies": {
+    "@effect/tsgo": "0.79.0",
+    "@effect/vitest": "4.2.2",
+    "@oxlint/plugins": "1.96.0",
+    "@types/node": "24.19.4",
+    "effect": "4.2.2",
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.1.2000",
+    "typescript": "7.1.2",
+    "ultracite": "8.3.2",
+    "vitest": "5.1.2"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "11.29.0",
+      "onFail": "warn"
+    },
+    "runtime": {
+      "name": "node",
+      "version": "24.22.3",
+      "onFail": "warn"
+    }
+  },
+  "engines": {
+    "node": ">=24.22.3",
+    "pnpm": ">=11.29.0"
+  },
+  "packageManager": "pnpm@11.29.0"
+}
