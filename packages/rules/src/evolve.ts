@@ -1,8 +1,7 @@
 import { Match } from "effect";
 
 import type { EventOf, RatioEvent } from "./events.ts";
-import { countedMs, periodStartAt, spentMs } from "./limits.ts";
-import type { Card, CardId, Job, JobId, State, Tenant } from "./model.ts";
+import type { Card, CardId, Job, JobId, State } from "./model.ts";
 import { PhaseSchema } from "./model.ts";
 
 const changeJob = (
@@ -39,7 +38,7 @@ const grant = (
 
 const grantAll = (
   state: State,
-  { at, cards, jobId }: Omit<EventOf<"JobStarted">, "_tag">
+  { at, cards, jobId }: Omit<EventOf<"JobStarted">, "_tag" | "turn">
 ) => {
   let next = state;
 
@@ -75,69 +74,47 @@ const dropIfGone = (state: State, jobId: JobId): State => {
   };
 };
 
-const charge = (state: State, event: EventOf<"CardReleased">): State => {
-  const card = state.cards.find(({ id }) => id === event.card.cardId);
-  const job = state.jobs.find(({ id }) => id === event.jobId);
+const release = (
+  state: State,
+  { at, card, charge, jobId }: Omit<EventOf<"CardReleased">, "_tag">
+): State => {
+  const tenantId = state.jobs.find(({ id }) => id === jobId)?.tenantId;
 
-  if (card === undefined || card.holder === null || job === undefined) {
-    return state;
-  }
+  const freed = changeCard(state, card.cardId, (held) => ({
+    ...held,
+    freeSince: at,
+    holder: null,
+  }));
 
-  const from = card.holder.since;
-
-  const chargeTenant = (tenant: Tenant): Tenant => {
-    if (tenant.id !== job.tenantId || tenant.quota === null) {
-      return tenant;
-    }
-
-    return {
-      ...tenant,
-      meter: {
-        countsFrom: tenant.meter.countsFrom,
-        periodStart: periodStartAt(tenant.quota, event.at),
-        spentMs:
-          spentMs(tenant, tenant.quota, event.at) +
-          countedMs(tenant, tenant.quota, { from, to: event.at }),
-      },
-    };
-  };
-
-  return { ...state, tenants: state.tenants.map(chargeTenant) };
+  return charge === null
+    ? freed
+    : {
+        ...freed,
+        tenants: freed.tenants.map((tenant) =>
+          tenant.id === tenantId
+            ? {
+                ...tenant,
+                meter: {
+                  countsFrom: tenant.meter.countsFrom,
+                  periodStart: charge.periodStart,
+                  spentMs: charge.spentMs,
+                },
+              }
+            : tenant
+        ),
+      };
 };
 
-const setTenant = (state: State, event: EventOf<"TenantSet">): State => {
-  const before = state.tenants.find(({ id }) => id === event.tenantId);
-  const { quota } = event;
-
-  const samePeriod =
-    before !== undefined &&
-    before.quota !== null &&
-    quota !== null &&
-    before.quota.periodMs === quota.periodMs &&
-    before.quota.startsAt === quota.startsAt;
-
-  const tenant: Tenant = {
-    id: event.tenantId,
-    meter: samePeriod
-      ? before.meter
-      : {
-          countsFrom: event.at,
-          periodStart:
-            quota === null ? event.at : periodStartAt(quota, event.at),
-          spentMs: 0,
-        },
-    quota,
-    windows: event.windows,
-  };
-
-  return {
-    ...state,
-    tenants: [
-      ...state.tenants.filter(({ id }) => id !== event.tenantId),
-      tenant,
-    ],
-  };
-};
+const setTenant = (
+  state: State,
+  { meter, quota, tenantId, windows }: EventOf<"TenantSet">
+): State => ({
+  ...state,
+  tenants: [
+    ...state.tenants.filter(({ id }) => id !== tenantId),
+    { id: tenantId, meter, quota, windows },
+  ],
+});
 
 const addOrRevive = (state: State, event: EventOf<"CardCameOnline">): State =>
   state.cards.some(({ id }) => id === event.cardId)
@@ -166,16 +143,15 @@ const apply = (state: State, event: RatioEvent): State =>
     CardGranted: (granted) => grant(state, granted),
     CardRecalled: ({ card }) => changeCard(state, card.cardId, recall),
     CardReleased: (released) =>
-      dropIfGone(
-        changeCard(charge(state, released), released.card.cardId, (card) => ({
-          ...card,
-          freeSince: released.at,
-          holder: null,
-        })),
-        released.jobId
-      ),
+      dropIfGone(release(state, released), released.jobId),
     CardWentOffline: ({ cardId }) =>
-      changeCard(state, cardId, (card) => ({ ...recall(card), online: false })),
+      changeCard(state, cardId, (card) => ({ ...card, online: false })),
+    CardsReserved: ({ count, jobId }) =>
+      changeJob(state, jobId, (job) =>
+        PhaseSchema.guards.Waiting(job.phase)
+          ? { ...job, phase: { ...job.phase, reserved: count } }
+          : job
+      ),
     JobEnded: ({ jobId, reason }) =>
       dropIfGone(
         changeJob(state, jobId, (job) => ({
@@ -184,26 +160,27 @@ const apply = (state: State, event: RatioEvent): State =>
         })),
         jobId
       ),
-    JobPaused: ({ jobId, reason }) => ({
+    JobPaused: ({ jobId, reason, turn }) => ({
       ...changeJob(state, jobId, (job) => ({
         ...job,
         phase: PhaseSchema.cases.Waiting.make({
           pausedBy: reason,
-          turn: state.turn,
+          reserved: 0,
+          turn,
         }),
       })),
-      turn: state.turn + 1,
+      turn: turn + 1,
     }),
     JobResized: ({ jobId, maximum, minimum }) =>
       changeJob(state, jobId, (job) => ({ ...job, maximum, minimum })),
-    JobStarted: ({ at, cards, jobId }) => ({
+    JobStarted: ({ at, cards, jobId, turn }) => ({
       ...changeJob(grantAll(state, { at, cards, jobId }), jobId, (job) => ({
         ...job,
-        phase: PhaseSchema.cases.Running.make({ since: at, turn: state.turn }),
+        phase: PhaseSchema.cases.Running.make({ since: at, turn }),
       })),
-      turn: state.turn + 1,
+      turn: turn + 1,
     }),
-    JobSubmitted: ({ job }) => ({
+    JobSubmitted: ({ job, place, turn }) => ({
       ...state,
       jobs: [
         ...state.jobs,
@@ -211,12 +188,13 @@ const apply = (state: State, event: RatioEvent): State =>
           ...job,
           phase: PhaseSchema.cases.Waiting.make({
             pausedBy: null,
-            turn: state.turn,
+            reserved: 0,
+            turn,
           }),
-          place: state.turn,
+          place,
         },
       ],
-      turn: state.turn + 1,
+      turn: turn + 1,
     }),
     TenantSet: (set) => setTenant(state, set),
   });

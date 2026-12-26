@@ -13,9 +13,6 @@ export const keptBy = (ledger: Ledger, job: string) =>
     ({ holder, online }) => online && holder?.recalledAt === null
   ).length;
 
-export const onlineHeldBy = (ledger: Ledger, job: string) =>
-  cardsOf(ledger, job).filter(({ online }) => online).length;
-
 export const onlineCount = (ledger: Ledger) =>
   [...ledger.cards.values()].filter(({ online }) => online).length;
 
@@ -123,7 +120,7 @@ export const stopOf = (ledger: Ledger, job: LedgerJob, now: number) => {
 export const priorityOf = (ledger: Ledger, job: LedgerJob, now: number) => {
   const open = (ledger.tenants.get(job.spec.tenantId)?.windows ?? []).flatMap(
     ({ endsAt, priority, startsAt }) =>
-      startsAt <= now && now < endsAt && priority !== null ? [priority] : []
+      startsAt <= now && now < endsAt ? [priority ?? job.spec.priority] : []
   );
 
   return open.length === 0 ? job.spec.priority : Math.max(...open);
@@ -141,7 +138,8 @@ export const lineIn = (ledger: Ledger, now: number) =>
       (job) =>
         job.status === "waiting" &&
         stopOf(ledger, job, now) === null &&
-        job.spec.minimum <= onlineCount(ledger)
+        job.spec.minimum <= onlineCount(ledger) &&
+        cardsOf(ledger, job.id).every(({ online }) => online)
     )
     .toSorted(
       (left, right) =>
@@ -175,8 +173,10 @@ export const wouldHoldUp = (
   taker: { readonly cards: number; readonly job: LedgerJob },
   now: number
 ) => {
-  const first = lineIn(ledger, now).at(0);
+  const line = lineIn(ledger, now);
   const { job } = taker;
+
+  const first = line.find(({ reserved, spec }) => reserved < spec.minimum);
 
   if (first === undefined || first === job) {
     return false;
@@ -188,15 +188,25 @@ export const wouldHoldUp = (
 
   const lost = lostToJob(ledger, first, taker, now);
 
-  const lostToOthers = runningIn(ledger)
-    .filter((other) => other !== job && other.begun > first.begun)
+  const promised = line.filter(
+    ({ reserved, spec }) => reserved >= spec.minimum
+  );
+
+  const lostToOthers = [
+    ...runningIn(ledger).filter((other) => other.begun > first.begun),
+    ...promised,
+  ]
+    .filter((other) => other !== job)
     .reduce(
       (total, other) =>
         total +
         lostToJob(
           ledger,
           first,
-          { cards: keptBy(ledger, other.id), job: other },
+          {
+            cards: Math.max(other.spec.minimum, keptBy(ledger, other.id)),
+            job: other,
+          },
           now
         ),
       0

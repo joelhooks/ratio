@@ -53,6 +53,17 @@ export const PauseReasonSchema = Schema.Literals([
 
 export type PauseReason = typeof PauseReasonSchema.Type;
 
+export const ReserveReasonSchema = Schema.Literals([
+  "kept",
+  "taken",
+  "resized",
+  "card-offline",
+  "out-of-reach",
+  "not-allowed",
+]);
+
+export type ReserveReason = typeof ReserveReasonSchema.Type;
+
 export const EndReasonSchema = Schema.Literals(["finished", "cancelled"]);
 
 export type EndReason = typeof EndReasonSchema.Type;
@@ -60,7 +71,11 @@ export type EndReason = typeof EndReasonSchema.Type;
 export const PhaseSchema = Schema.TaggedUnion({
   Leaving: { reason: EndReasonSchema },
   Running: { since: Timestamp, turn: Count },
-  Waiting: { pausedBy: Schema.NullOr(PauseReasonSchema), turn: Count },
+  Waiting: {
+    pausedBy: Schema.NullOr(PauseReasonSchema),
+    reserved: Count,
+    turn: Count,
+  },
 });
 
 export type Phase = typeof PhaseSchema.Type;
@@ -105,15 +120,17 @@ export const WindowSchema = Schema.Struct({
 
 export type Window = typeof WindowSchema.Type;
 
-export const Meter = Schema.Struct({
+export const MeterSchema = Schema.Struct({
   countsFrom: Timestamp,
   periodStart: Timestamp,
   spentMs: Count,
 });
 
+export type Meter = typeof MeterSchema.Type;
+
 export const TenantSchema = Schema.Struct({
   id: TenantIdSchema,
-  meter: Meter,
+  meter: MeterSchema,
   quota: Schema.NullOr(QuotaSchema),
   windows: Schema.NullOr(Schema.Array(WindowSchema)),
 });

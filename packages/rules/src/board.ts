@@ -16,11 +16,14 @@ export interface Runner extends Seat {
   readonly stoppedBy: Standing["stoppedBy"];
 }
 
-export type Waiter = Seat;
+export interface Waiter extends Seat {
+  readonly reserved: number;
+}
 
 export interface Board {
   readonly free: readonly Card[];
   readonly incoming: number;
+  readonly lapsed: readonly JobId[];
   readonly online: number;
   readonly runners: readonly Runner[];
   readonly waiters: readonly Waiter[];
@@ -36,6 +39,8 @@ export const readBoard = (state: State, now: number): Board => {
     state.tenants.map((tenant) => [tenant.id, standingOf(state, tenant, now)])
   );
 
+  const online = state.cards.filter((card) => card.online).length;
+  const lapsed: JobId[] = [];
   const runners: Runner[] = [];
   const waiters: Waiter[] = [];
 
@@ -43,15 +48,15 @@ export const readBoard = (state: State, now: number): Board => {
     const standing =
       standings.get(job.tenantId) ?? standingOf(state, undefined, now);
 
-    const held = state.cards.filter(
-      ({ holder, online }) => online && holder?.jobId === job.id
-    );
+    const held = state.cards.filter(({ holder }) => holder?.jobId === job.id);
 
     const seat = {
       held,
       job,
-      keeps: held.filter(({ holder }) => holder?.recalled === false),
-      priority: standing.priority ?? job.priority,
+      keeps: held.filter(
+        (card) => card.online && card.holder?.recalled === false
+      ),
+      priority: standing.priorityOf(job.priority),
     };
 
     if (PhaseSchema.guards.Running(job.phase)) {
@@ -63,21 +68,33 @@ export const readBoard = (state: State, now: number): Board => {
       });
     }
 
-    if (PhaseSchema.guards.Waiting(job.phase) && standing.stoppedBy === null) {
-      waiters.push({ ...seat, turn: job.phase.turn });
+    if (PhaseSchema.guards.Waiting(job.phase)) {
+      const { reserved, turn } = job.phase;
+
+      const canStart =
+        standing.stoppedBy === null &&
+        job.minimum <= online &&
+        held.every((card) => card.online);
+
+      if (canStart) {
+        waiters.push({ ...seat, reserved, turn });
+      } else if (reserved > 0) {
+        lapsed.push(job.id);
+      }
     }
   }
 
   return {
     free: state.cards
-      .filter(({ holder, online }) => online && holder === null)
+      .filter((card) => card.online && card.holder === null)
       .toSorted(
         (left, right) => left.freeSince - right.freeSince || byName(left, right)
       ),
     incoming: state.cards.filter(
-      ({ holder, online }) => online && holder?.recalled === true
+      (card) => card.online && card.holder?.recalled === true
     ).length,
-    online: state.cards.filter(({ online }) => online).length,
+    lapsed,
+    online,
     runners: runners.toSorted(byLine),
     waiters: waiters.toSorted(byLine),
   };
@@ -105,8 +122,24 @@ const outOfReachOf = (waiter: Waiter, { borrowed, minimum, runner }: Claim) => {
   return minimum + (runner.inHold ? borrowed : 0);
 };
 
-export const firstInLine = ({ online, waiters }: Board) =>
-  waiters.find(({ job }) => job.minimum <= online);
+export const isServed = ({ job, reserved }: Waiter) => reserved >= job.minimum;
+
+export const firstInLine = ({ waiters }: Board) =>
+  waiters.find((waiter) => !isServed(waiter));
+
+export const claimOfWaiter = ({ job, priority }: Waiter): Claim => ({
+  borrowed: 0,
+  minimum: job.minimum,
+  runner: {
+    inHold: job.holdMs > 0,
+    job,
+    priority,
+    turn: Number.POSITIVE_INFINITY,
+  },
+});
+
+export const reservedClaims = ({ waiters }: Board): readonly Claim[] =>
+  waiters.filter(isServed).map(claimOfWaiter);
 
 export const holdsUp = (
   online: number,

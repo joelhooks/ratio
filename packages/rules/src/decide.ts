@@ -1,10 +1,11 @@
 import { Match } from "effect";
 
-import { firstInLine, holdsUp, readBoard } from "./board.ts";
+import { firstInLine, holdsUp, readBoard, reservedClaims } from "./board.ts";
 import type { CommandOf, RatioCommand } from "./commands.ts";
 import type { RatioEvent } from "./events.ts";
 import { Event } from "./events.ts";
 import { replay } from "./evolve.ts";
+import { chargeFor, meterFor } from "./limits.ts";
 import type { Card, EndReason, Job, JobId, State } from "./model.ts";
 import { PhaseSchema } from "./model.ts";
 import { settle } from "./plan.ts";
@@ -14,13 +15,14 @@ import {
   isRefusal,
   JobAlreadyEnded,
   JobAlreadyExists,
-  JobNotRunning,
+  JobNeverStarted,
   MinimumAboveMaximum,
   MinimumNotHeld,
   NotEnoughCards,
   StaleRelease,
   UnknownCard,
   UnknownJob,
+  WindowNeverOpens,
   WouldHoldUpAnother,
 } from "./refusals.ts";
 
@@ -83,7 +85,12 @@ const submit = (state: State, { job }: CommandOf<"Submit">, at: number) => {
 
   return (
     checkSize(state, { ...job, jobId: job.id }) ?? [
-      Event.cases.JobSubmitted.make({ at, job }),
+      Event.cases.JobSubmitted.make({
+        at,
+        job,
+        place: state.turn,
+        turn: state.turn,
+      }),
     ]
   );
 };
@@ -105,13 +112,18 @@ const checkRaise = (state: State, job: Job, minimum: number, at: number) => {
   const inTheWay = holdsUp(
     board.online,
     first,
-    board.runners.map((runner) => ({
-      borrowed:
-        runner.keeps.length -
-        (runner.job.id === job.id ? minimum : runner.job.minimum),
-      minimum: runner.job.id === job.id ? minimum : runner.job.minimum,
-      runner,
-    })),
+    [
+      ...board.runners.map((runner) => {
+        const least = runner.job.id === job.id ? minimum : runner.job.minimum;
+
+        return {
+          borrowed: runner.keeps.length - least,
+          minimum: least,
+          runner,
+        };
+      }),
+      ...reservedClaims(board),
+    ],
     job.id
   );
 
@@ -175,9 +187,9 @@ const finish = (state: State, { jobId }: CommandOf<"Finish">, at: number) => {
     return job;
   }
 
-  return state.cards.some((card) => isHeldBy(card, jobId))
-    ? end(state, jobId, "finished", at)
-    : new JobNotRunning({ jobId });
+  return PhaseSchema.guards.Waiting(job.phase) && job.phase.pausedBy === null
+    ? new JobNeverStarted({ jobId })
+    : end(state, jobId, "finished", at);
 };
 
 const confirmRelease = (
@@ -195,9 +207,21 @@ const confirmRelease = (
     return new StaleRelease({ cardId, jobId, lease });
   }
 
-  return isKeptBy(card, jobId)
-    ? new CardNotRecalled({ cardId, jobId })
-    : [Event.cases.CardReleased.make({ at, card: { cardId, lease }, jobId })];
+  if (card.holder === null || isKeptBy(card, jobId)) {
+    return new CardNotRecalled({ cardId, jobId });
+  }
+
+  const tenantId = state.jobs.find(({ id }) => id === jobId)?.tenantId;
+  const tenant = state.tenants.find(({ id }) => id === tenantId);
+
+  return [
+    Event.cases.CardReleased.make({
+      at,
+      card: { cardId, lease },
+      charge: chargeFor(tenant, card.holder.since, at),
+      jobId,
+    }),
+  ];
 };
 
 const cardOffline = (
@@ -211,7 +235,23 @@ const cardOffline = (
     return new UnknownCard({ cardId });
   }
 
-  return card.online ? [Event.cases.CardWentOffline.make({ at, cardId })] : [];
+  if (!card.online) {
+    return [];
+  }
+
+  return [
+    Event.cases.CardWentOffline.make({ at, cardId }),
+    ...(card.holder === null || card.holder.recalled
+      ? []
+      : [
+          Event.cases.CardRecalled.make({
+            at,
+            card: { cardId, lease: card.lease },
+            jobId: card.holder.jobId,
+            wantedBy: null,
+          }),
+        ]),
+  ];
 };
 
 const cardOnline = (
@@ -223,6 +263,34 @@ const cardOnline = (
     ? []
     : [Event.cases.CardCameOnline.make({ at, cardId })];
 
+const setTenant = (
+  state: State,
+  { quota, tenantId, windows }: CommandOf<"SetTenant">,
+  at: number
+) => {
+  const closed = windows?.find(({ endsAt, startsAt }) => endsAt <= startsAt);
+
+  if (closed !== undefined) {
+    return new WindowNeverOpens({
+      endsAt: closed.endsAt,
+      startsAt: closed.startsAt,
+      tenantId,
+    });
+  }
+
+  const before = state.tenants.find(({ id }) => id === tenantId);
+
+  return [
+    Event.cases.TenantSet.make({
+      at,
+      meter: meterFor(before, quota, at),
+      quota,
+      tenantId,
+      windows,
+    }),
+  ];
+};
+
 const answer = (state: State, command: RatioCommand, at: number): Decision =>
   Match.valueTags(command, {
     Cancel: (sent): Decision => cancel(state, sent, at),
@@ -231,9 +299,7 @@ const answer = (state: State, command: RatioCommand, at: number): Decision =>
     ConfirmRelease: (sent): Decision => confirmRelease(state, sent, at),
     Finish: (sent): Decision => finish(state, sent, at),
     Resize: (sent): Decision => resize(state, sent, at),
-    SetTenant: ({ quota, tenantId, windows }): Decision => [
-      Event.cases.TenantSet.make({ at, quota, tenantId, windows }),
-    ],
+    SetTenant: (sent): Decision => setTenant(state, sent, at),
     Submit: (sent): Decision => submit(state, sent, at),
     Tick: (): Decision => [],
   });

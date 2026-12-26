@@ -9,6 +9,7 @@ import { cardMs } from "../src/meter.ts";
 import { initialState, StateSchema } from "../src/model.ts";
 import { nextTick } from "../src/next-tick.ts";
 import { explainIdle } from "../src/plan.ts";
+import { isRefusal } from "../src/refusals.ts";
 import { usedIn } from "./support/facts.ts";
 import type { Play, Step } from "./support/history.ts";
 import {
@@ -23,10 +24,14 @@ import {
 import type { Batch } from "./support/judge.ts";
 import {
   accountForIdle,
+  chargesRight,
+  cheapestPaused,
   holdsKept,
   limitsKept,
   littleTaken,
   minimumsKept,
+  neverFlaps,
+  offlineAsked,
   oneHolder,
   quotaKept,
   restsWell,
@@ -55,6 +60,7 @@ describe("any history of commands, late, repeated or out of order", () => {
     ({ cards, history }) => {
       for (const play of everyWay(cards, history)) {
         holdsIn(play, oneHolder);
+        holdsIn(play, offlineAsked);
       }
     },
     check
@@ -99,6 +105,8 @@ describe("any history of commands, late, repeated or out of order", () => {
     ({ cards, history }) => {
       for (const play of everyWay(cards, history)) {
         holdsIn(play, littleTaken);
+        holdsIn(play, cheapestPaused);
+        holdsIn(play, neverFlaps);
       }
     },
     check
@@ -192,6 +200,26 @@ describe("any history of commands, late, repeated or out of order", () => {
   );
 
   it.prop(
+    "nextTick says now exactly when a tick would change something, however late it is asked",
+    { ...inputs, late: Schema.Literals([0, 1, 700, 4000, 50_000]) },
+    ({ cards, history, late }) => {
+      const play = run(cards, history, { onTime: false });
+
+      for (let ask = 0; ask < 4; ask += 1) {
+        const now = Math.max(play.now, play.state.clock) + late;
+        const answer = decide(play.state, tick, now);
+        const due = Option.getOrNull(nextTick(play.state, now));
+
+        expect(due === now).toBe(!isRefusal(answer) && answer.length > 0);
+        send(play, tick, now);
+        expect(Option.getOrNull(nextTick(play.state, now))).not.toBe(now);
+        letGo(play);
+      }
+    },
+    check
+  );
+
+  it.prop(
     "replaying the events gives the same state, and the state survives storage",
     inputs,
     ({ cards, history }) => {
@@ -229,9 +257,10 @@ describe("any history of commands, late, repeated or out of order", () => {
     "the meter counts from the grant to the confirmed release",
     inputs,
     ({ cards, history }) => {
-      const { events, ledger, now, state } = run(cards, history, {
-        onTime: false,
-      });
+      const play = run(cards, history, { onTime: false });
+      const { events, ledger, now, state } = play;
+
+      holdsIn(play, chargesRight);
 
       const span = { from: Math.floor(now / 3), to: now };
 

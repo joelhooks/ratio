@@ -69,6 +69,11 @@ const pauseLine = ({ jobId, reason, wantedBy }: EventOf<"JobPaused">) =>
     Match.exhaustive
   );
 
+const lettingGo = {
+  "not-allowed": "it can't start now",
+  "out-of-reach": "it can't get enough of them",
+};
+
 const idleKey = Match.type<IdleCard>().pipe(
   Match.tag("Kept", ({ jobId }) => `kept for ${jobId}, the next to start`),
   Match.tag("Settling", ({ jobId }) => `settling before ${jobId} starts`),
@@ -205,6 +210,14 @@ class Narrator {
           say(
             jobId,
             `${jobId} gives back ${cards(given)}${taker === "" ? "" : ` to ${taker}`}`
+          );
+        }
+      },
+      CardsReserved: ({ jobId, reason }) => {
+        if (reason === "out-of-reach" || reason === "not-allowed") {
+          say(
+            jobId,
+            `no cards are kept for ${jobId} any more: ${lettingGo[reason]}`
           );
         }
       },

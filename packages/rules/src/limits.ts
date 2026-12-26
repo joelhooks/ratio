@@ -1,4 +1,5 @@
-import type { Quota, State, Tenant, TenantId, Window } from "./model.ts";
+import type { Charge } from "./events.ts";
+import type { Meter, Quota, State, Tenant, TenantId, Window } from "./model.ts";
 
 const MS_PER_SECOND = 1000;
 
@@ -50,18 +51,13 @@ export const usedMs = (
     spentMs(tenant, quota, now)
   );
 
-const openWindow = (windows: readonly Window[], now: number) =>
-  windows
-    .filter((window) => window.startsAt <= now && now < window.endsAt)
-    .toSorted(
-      (left, right) =>
-        (right.priority ?? Number.NEGATIVE_INFINITY) -
-        (left.priority ?? Number.NEGATIVE_INFINITY)
-    )
-    .at(0);
+const priorityIn = (open: readonly Window[] | null, own: number) =>
+  open === null || open.length === 0
+    ? own
+    : Math.max(...open.map(({ priority }) => priority ?? own));
 
 export interface Standing {
-  readonly priority: number | null;
+  readonly priorityOf: (own: number) => number;
   readonly stoppedBy: "quota" | "window" | null;
 }
 
@@ -70,22 +66,64 @@ export const standingOf = (
   tenant: Tenant | undefined,
   now: number
 ): Standing => {
-  if (tenant === undefined) {
-    return { priority: null, stoppedBy: null };
+  const open =
+    tenant?.windows?.filter(
+      ({ endsAt, startsAt }) => startsAt <= now && now < endsAt
+    ) ?? null;
+
+  const priorityOf = (own: number) => priorityIn(open, own);
+
+  if (open?.length === 0) {
+    return { priorityOf, stoppedBy: "window" };
   }
 
-  const window =
-    tenant.windows === null ? null : openWindow(tenant.windows, now);
-
-  if (window === undefined) {
-    return { priority: null, stoppedBy: "window" };
-  }
-
-  const priority = window?.priority ?? null;
-
-  const spent =
+  const isSpent =
+    tenant !== undefined &&
     tenant.quota !== null &&
     usedMs(state, tenant, tenant.quota, now) >= quotaMs(tenant.quota);
 
-  return { priority, stoppedBy: spent ? "quota" : null };
+  return { priorityOf, stoppedBy: isSpent ? "quota" : null };
+};
+
+const isSameGrid = (before: Quota, after: Quota) =>
+  before.periodMs === after.periodMs &&
+  (after.startsAt - before.startsAt) % after.periodMs === 0;
+
+export const meterFor = (
+  before: Tenant | undefined,
+  quota: Quota | null,
+  at: number
+): Meter => {
+  if (
+    before !== undefined &&
+    before.quota !== null &&
+    quota !== null &&
+    isSameGrid(before.quota, quota)
+  ) {
+    return before.meter;
+  }
+
+  return {
+    countsFrom: at,
+    periodStart: quota === null ? at : periodStartAt(quota, at),
+    spentMs: 0,
+  };
+};
+
+export const chargeFor = (
+  tenant: Tenant | undefined,
+  since: number,
+  at: number
+): Charge | null => {
+  if (tenant === undefined || tenant.quota === null) {
+    return null;
+  }
+
+  const chargedMs = countedMs(tenant, tenant.quota, { from: since, to: at });
+
+  return {
+    chargedMs,
+    periodStart: periodStartAt(tenant.quota, at),
+    spentMs: spentMs(tenant, tenant.quota, at) + chargedMs,
+  };
 };

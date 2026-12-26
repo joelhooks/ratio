@@ -77,13 +77,16 @@ A scenario is a JSON file, and all times are in minutes. Run it with `pnpm try .
 2. **Borrowing.** A running job may use idle cards up to its maximum. Anything above its minimum is borrowed.
 3. **Giving back.** Borrowed cards are asked for when a more important job needs them or can use them, or when a job of the same priority is owed a fairer share. The job lets go at its own next stopping point. Nobody else gets the card until the release is confirmed.
 4. **A minimum is a promise.** Another job can take it only if that job has a higher priority, needs the cards for its own minimum, and the job losing them is marked `pausable`. A paused job keeps its place in line and comes back by itself.
-5. **Take as little as possible.** Idle cards first, then borrowed ones, then the least important pausable job.
+   - **The cards are kept for the job that needed them.** Nobody can borrow them before it starts. Only a more important waiting job can take them, for its own minimum.
+   - **They go free** if that job ends, isn't allowed to run, or can't get its whole minimum any more. It keeps its place in line.
+   - **Nobody is paused for a job that can't start.** Its whole minimum must be in reach first.
+5. **Take as little as possible.** Idle cards first, then borrowed ones, then the least important pausable jobs. Among jobs of the same priority, the choice is the one that takes the fewest cards, then the newest jobs.
 6. **All or nothing.** A job whose minimum equals its maximum follows the same rules.
 7. **No flapping.** A job can ask for a settle time, so cards must be free that long before it starts. It can also ask for a hold time, so jobs of the same priority can't shrink it for that long after it starts. A higher priority always wins.
 8. **Fair sharing.** Jobs of the same priority share spare cards by weight. Cards never move just to break a tie.
-9. **Quota.** A tenant can have a limit in card-seconds for each period. When it's used up, its jobs are asked to stop and nothing new starts. The count runs from the grant to the confirmed release.
-10. **Time windows.** A tenant can be allowed only between given times, with a different priority in each window.
-11. **Offline cards.** A card that goes offline isn't given to anyone. A job left under its minimum is paused.
+9. **Quota.** A tenant can have a limit in card-seconds for each period. When it's used up, its jobs are asked to stop and nothing new starts. The count runs from the grant to the confirmed release. Changing the limit, or moving the start by whole periods, keeps the count. Any other change to the periods starts a new count.
+10. **Time windows.** A tenant can be allowed only between given times, with a different priority in each window. Where windows overlap, the highest priority wins. A window without a priority counts as the job's own.
+11. **Offline cards.** A card that goes offline isn't given to anyone. The job that holds it is asked to let go, and the card counts towards its maximum until it does. A job left under its minimum is paused. A paused job doesn't start again until all its old cards are released, and while one of them is offline it holds nobody up.
 12. **Waiting.** Low priority may wait forever while more important work keeps coming. Within one priority, everyone gets a turn once the others end or shrink.
 
 ### Not pausable doesn't mean never stopped
@@ -92,7 +95,7 @@ A scenario is a JSON file, and all times are in minutes. Run it with `pnpm try .
 
 ### When a card sits idle
 
-The first job in line is the one with the highest priority that has waited longest. A job that can't start anyway doesn't count: its quota is used up, its window is closed, or it needs more cards than are online.
+The first job in line is the one with the highest priority that has waited longest. A job that can't start anyway doesn't count: its quota is used up, its window is closed, it needs more cards than are online, or it still has to let go of an offline card.
 
 A later job may start ahead of the first one only if it can't hold it up. So every idle card has one of three reasons:
 
@@ -103,9 +106,10 @@ A later job may start ahead of the first one only if it can't hold it up. So eve
 ## How it's tested
 
 - **Any history.** Generated commands, including late, repeated and out-of-order ones, are checked against a separate simple model that shares no scheduling code with the rules.
+- **Busy cards.** Another generator fills up to 8 cards with jobs that can mostly be paused. It checks that a paused job's cards go to the job they were taken for, and that no cheaper choice would have done.
 - **Every state of a small setup.** A walk visits every state that 2 cards and 3 jobs can reach, checks the promises in each one, and proves that every job can still finish from there. The jobs come from 18 fixed kinds: 3 sizes, 3 priorities, pausable or not. It doesn't cover every possible job, or time passing. It fails if it can't visit every state.
 - **Random kinds.** A smaller walk does the same for 3 cards and 3 jobs, with one or two job kinds picked at random on each run.
-- **Ticks.** Sending a `Tick` only when `nextTick` says so gives the same events as sending one every moment.
+- **Ticks.** Sending a `Tick` only when `nextTick` says so gives the same events as sending one every moment. Asking late is safe: `nextTick` says "now" exactly when a `Tick` would change something.
 
 ```sh
 pnpm check

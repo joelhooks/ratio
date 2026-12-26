@@ -1,6 +1,12 @@
 import { Schema } from "effect";
 
-import { CardIdSchema, Count, JobIdSchema } from "./model.ts";
+import {
+  CardIdSchema,
+  Count,
+  JobIdSchema,
+  TenantIdSchema,
+  Timestamp,
+} from "./model.ts";
 
 export class JobAlreadyExists extends Schema.TaggedError<
   JobAlreadyExists,
@@ -31,12 +37,12 @@ export class JobAlreadyEnded extends Schema.TaggedError<
   }
 }
 
-export class JobNotRunning extends Schema.TaggedError<
-  JobNotRunning,
+export class JobNeverStarted extends Schema.TaggedError<
+  JobNeverStarted,
   { readonly brand: unique symbol }
->()("JobNotRunning", { jobId: JobIdSchema }) {
+>()("JobNeverStarted", { jobId: JobIdSchema }) {
   override get message() {
-    return `Job \`${this.jobId}\` holds no cards, so it can't have finished. Ending it here would drop work that never ran. Fix: send \`Cancel\` to take it out of the line.`;
+    return `Job \`${this.jobId}\` has never started, so it can't have finished. Fix: send \`Cancel\` to take it out of the line.`;
   }
 }
 
@@ -84,6 +90,19 @@ export class WouldHoldUpAnother extends Schema.TaggedError<
   }
 }
 
+export class WindowNeverOpens extends Schema.TaggedError<
+  WindowNeverOpens,
+  { readonly brand: unique symbol }
+>()("WindowNeverOpens", {
+  endsAt: Timestamp,
+  startsAt: Timestamp,
+  tenantId: TenantIdSchema,
+}) {
+  override get message() {
+    return `Tenant \`${this.tenantId}\` has a time window that starts at ${this.startsAt} and ends at ${this.endsAt}. It would never open, so the tenant's jobs could wait forever. Fix: send an \`endsAt\` later than the \`startsAt\`.`;
+  }
+}
+
 export class UnknownCard extends Schema.TaggedError<
   UnknownCard,
   { readonly brand: unique symbol }
@@ -119,11 +138,12 @@ export const RefusalSchema = Schema.Union([
   JobAlreadyExists,
   UnknownJob,
   JobAlreadyEnded,
-  JobNotRunning,
+  JobNeverStarted,
   MinimumAboveMaximum,
   NotEnoughCards,
   MinimumNotHeld,
   WouldHoldUpAnother,
+  WindowNeverOpens,
   UnknownCard,
   StaleRelease,
   CardNotRecalled,

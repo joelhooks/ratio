@@ -6,9 +6,11 @@ import {
   EndReasonSchema,
   JobIdSchema,
   JobSpecSchema,
+  MeterSchema,
   PauseReasonSchema,
   PositiveCount,
   QuotaSchema,
+  ReserveReasonSchema,
   TenantIdSchema,
   Timestamp,
   WindowSchema,
@@ -21,6 +23,14 @@ export const LeaseSchema = Schema.Struct({
 
 export type Lease = typeof LeaseSchema.Type;
 
+export const ChargeSchema = Schema.Struct({
+  chargedMs: Count,
+  periodStart: Timestamp,
+  spentMs: Count,
+});
+
+export type Charge = typeof ChargeSchema.Type;
+
 export const Event = Schema.TaggedUnion({
   CardCameOnline: { at: Timestamp, cardId: CardIdSchema },
   CardGranted: { at: Timestamp, card: LeaseSchema, jobId: JobIdSchema },
@@ -30,13 +40,25 @@ export const Event = Schema.TaggedUnion({
     jobId: JobIdSchema,
     wantedBy: Schema.NullOr(JobIdSchema),
   },
-  CardReleased: { at: Timestamp, card: LeaseSchema, jobId: JobIdSchema },
+  CardReleased: {
+    at: Timestamp,
+    card: LeaseSchema,
+    charge: Schema.NullOr(ChargeSchema),
+    jobId: JobIdSchema,
+  },
   CardWentOffline: { at: Timestamp, cardId: CardIdSchema },
+  CardsReserved: {
+    at: Timestamp,
+    count: Count,
+    jobId: JobIdSchema,
+    reason: ReserveReasonSchema,
+  },
   JobEnded: { at: Timestamp, jobId: JobIdSchema, reason: EndReasonSchema },
   JobPaused: {
     at: Timestamp,
     jobId: JobIdSchema,
     reason: PauseReasonSchema,
+    turn: Count,
     wantedBy: Schema.NullOr(JobIdSchema),
   },
   JobResized: {
@@ -49,10 +71,17 @@ export const Event = Schema.TaggedUnion({
     at: Timestamp,
     cards: Schema.Array(LeaseSchema),
     jobId: JobIdSchema,
+    turn: Count,
   },
-  JobSubmitted: { at: Timestamp, job: JobSpecSchema },
+  JobSubmitted: {
+    at: Timestamp,
+    job: JobSpecSchema,
+    place: Count,
+    turn: Count,
+  },
   TenantSet: {
     at: Timestamp,
+    meter: MeterSchema,
     quota: Schema.NullOr(QuotaSchema),
     tenantId: TenantIdSchema,
     windows: Schema.NullOr(Schema.Array(WindowSchema)),

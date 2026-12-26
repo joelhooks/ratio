@@ -14,9 +14,13 @@ import {
 } from "../../src/model.ts";
 import { isRefusal } from "../../src/refusals.ts";
 import {
+  cheapestPaused,
   holdsKept,
   littleTaken,
   minimumsKept,
+  neverFlaps,
+  offlineAsked,
+  oneCollector,
   oneHolder,
   restsWell,
   sizes,
@@ -61,6 +65,9 @@ const turnOf = ({ phase }: Job) =>
     Running: ({ turn }) => turn,
     Waiting: ({ turn }) => turn,
   });
+
+const reservedFor = ({ phase }: Job) =>
+  PhaseSchema.guards.Waiting(phase) ? phase.reserved : 0;
 
 const turnGroups = (jobs: readonly Job[]) => {
   const groups = new Map<string, number>();
@@ -127,9 +134,10 @@ const simplify = (state: State, allSeen: boolean): State => {
           since: NOW,
           turn: groups.get(job.id) ?? 0,
         }),
-      Waiting: (): Job["phase"] =>
+      Waiting: ({ reserved }): Job["phase"] =>
         PhaseSchema.cases.Waiting.make({
           pausedBy: null,
+          reserved,
           turn: groups.get(job.id) ?? 0,
         }),
     }),
@@ -165,7 +173,7 @@ const keyOf = (state: State) =>
     ...state.cards.map(cardKey),
     ...state.jobs.map(
       (job) =>
-        `${job.phase._tag[0]}${turnOf(job)}${job.minimum}${job.maximum}${job.priority}${job.pausable ? "p" : "k"}${job.weight}${job.holdMs}`
+        `${job.phase._tag[0]}${reservedFor(job)}.${turnOf(job)}${job.minimum}${job.maximum}${job.priority}${job.pausable ? "p" : "k"}${job.weight}${job.holdMs}`
     ),
   ].join("/");
 
@@ -269,6 +277,10 @@ const wrongsAfter = (before: State, command: RatioCommand) => {
       ...minimumsKept(batch),
       ...holdsKept(batch),
       ...littleTaken(batch),
+      ...cheapestPaused(batch),
+      ...oneCollector(batch),
+      ...offlineAsked(batch),
+      ...neverFlaps(batch),
     ],
   };
 };

@@ -3,6 +3,7 @@ import { Option } from "effect";
 import { holdsOf, periodStartAt, quotaMs, usedMs } from "./limits.ts";
 import type { Job, State, Tenant } from "./model.ts";
 import { PhaseSchema } from "./model.ts";
+import { plan } from "./plan.ts";
 
 const quotaTimes = (state: State, tenant: Tenant, now: number) => {
   if (tenant.quota === null) {
@@ -34,6 +35,11 @@ const jobTimes = (state: State, job: Job) => {
 
 export const nextTick = (state: State, now: number): Option.Option<number> => {
   const at = Math.max(now, state.clock);
+
+  if (plan(state, at).length > 0) {
+    return Option.some(at);
+  }
+
   const busy = new Set(state.jobs.map(({ tenantId }) => tenantId));
 
   const times = [

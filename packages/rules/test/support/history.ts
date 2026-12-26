@@ -215,6 +215,15 @@ const commandFor = (
                   priority: null,
                   startsAt: now + 40 * second,
                 },
+                ...(step.card % 2 === 0
+                  ? []
+                  : [
+                      {
+                        endsAt: now + 12 * second,
+                        priority: step.extra === 0 ? null : step.extra - 1,
+                        startsAt: now + step.extra * second,
+                      },
+                    ]),
               ],
       }),
     tick: () => cases.Tick.make({}),

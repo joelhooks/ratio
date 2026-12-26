@@ -19,6 +19,7 @@ export interface LedgerJob {
   begun: number;
   readonly id: string;
   readonly place: number;
+  reserved: number;
   since: number;
   spec: JobSpec;
   status: "leaving" | "running" | "waiting";
@@ -41,6 +42,7 @@ export interface Use {
 export interface Ledger {
   readonly cards: Map<string, LedgerCard>;
   readonly jobs: Map<string, LedgerJob>;
+  lastTurn: number;
   step: number;
   readonly tenants: Map<string, LedgerTenant>;
   readonly uses: Use[];
@@ -50,6 +52,7 @@ export interface Ledger {
 export const emptyLedger = (): Ledger => ({
   cards: new Map(),
   jobs: new Map(),
+  lastTurn: -1,
   step: 0,
   tenants: new Map(),
   uses: [],
@@ -57,14 +60,21 @@ export const emptyLedger = (): Ledger => ({
 });
 
 const statusOf = PhaseSchema.match({
-  Leaving: () => ({ begun: 0, since: 0, status: "leaving" as const }),
+  Leaving: () => ({
+    begun: 0,
+    reserved: 0,
+    since: 0,
+    status: "leaving" as const,
+  }),
   Running: ({ since, turn }) => ({
     begun: turn,
+    reserved: 0,
     since,
     status: "running" as const,
   }),
-  Waiting: ({ turn }) => ({
+  Waiting: ({ reserved, turn }) => ({
     begun: turn,
+    reserved,
     since: 0,
     status: "waiting" as const,
   }),
@@ -74,6 +84,7 @@ export const ledgerOf = (state: State): Ledger => {
   const ledger = emptyLedger();
 
   ledger.step = state.turn;
+  ledger.lastTurn = state.turn - 1;
 
   for (const { freeSince, holder, id, lease, online } of state.cards) {
     ledger.cards.set(id, {
@@ -136,7 +147,32 @@ const move = (
 
   job.status = status;
   job.begun = ledger.step;
+  job.reserved = 0;
   job.since = at;
+};
+
+const passTurn = (ledger: Ledger, turn: number) => {
+  if (turn <= ledger.lastTurn) {
+    ledger.wrongs.push(`turn ${turn} came after turn ${ledger.lastTurn}`);
+  }
+
+  ledger.lastTurn = turn;
+};
+
+const checkReserved = (ledger: Ledger, taker: string) => {
+  const free = [...ledger.cards.values()].filter(
+    ({ holder, online }) => online && holder === null
+  ).length;
+
+  let reserved = 0;
+
+  for (const job of ledger.jobs.values()) {
+    reserved += job.reserved;
+  }
+
+  if (free < reserved) {
+    ledger.wrongs.push(`${taker} borrowed a card kept for another job`);
+  }
 };
 
 const forgetIfGone = (ledger: Ledger, id: string) => {
@@ -169,6 +205,7 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
       }
 
       take(ledger, jobId, card, at);
+      checkReserved(ledger, jobId);
     },
     CardRecalled: ({ at, card, jobId }) => {
       const held = ledger.cards.get(card.cardId);
@@ -211,22 +248,33 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
       held.freeSince = at;
       forgetIfGone(ledger, jobId);
     },
-    CardWentOffline: ({ at, cardId }) => {
+    CardWentOffline: ({ cardId }) => {
       const card = ledger.cards.get(cardId);
 
       if (card !== undefined) {
         card.online = false;
+      }
+    },
+    CardsReserved: ({ count, jobId, reason }) => {
+      const job = ledger.jobs.get(jobId);
 
-        if (card.holder !== null) {
-          card.holder.recalledAt ??= at;
-        }
+      if (
+        job?.status !== "waiting" ||
+        count > job.reserved !== (reason === "kept")
+      ) {
+        ledger.wrongs.push(`${count} cards were wrongly kept for ${jobId}`);
+      }
+
+      if (job !== undefined) {
+        job.reserved = count;
       }
     },
     JobEnded: ({ at, jobId }) => {
       move(ledger, jobId, "leaving", at);
       forgetIfGone(ledger, jobId);
     },
-    JobPaused: ({ at, jobId }) => {
+    JobPaused: ({ at, jobId, turn }) => {
+      passTurn(ledger, turn);
       move(ledger, jobId, "waiting", at);
     },
     JobResized: ({ jobId, maximum, minimum }) => {
@@ -236,7 +284,15 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
         job.spec = { ...job.spec, maximum, minimum };
       }
     },
-    JobStarted: ({ at, cards, jobId }) => {
+    JobStarted: ({ at, cards, jobId, turn }) => {
+      passTurn(ledger, turn);
+
+      if (
+        [...ledger.cards.values()].some(({ holder }) => holder?.job === jobId)
+      ) {
+        ledger.wrongs.push(`${jobId} started before its last run let go`);
+      }
+
       const settleMs = ledger.jobs.get(jobId)?.spec.settleMs ?? 0;
 
       move(ledger, jobId, "running", at);
@@ -251,11 +307,20 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
         take(ledger, jobId, card, at);
       }
     },
-    JobSubmitted: ({ at, job }) => {
+    JobSubmitted: ({ at, job, place, turn }) => {
+      passTurn(ledger, turn);
+
+      if (place !== turn) {
+        ledger.wrongs.push(
+          `${job.id} joined the line at ${place}, not ${turn}`
+        );
+      }
+
       ledger.jobs.set(job.id, {
         begun: ledger.step,
         id: job.id,
         place: ledger.step,
+        reserved: 0,
         since: at,
         spec: job,
         status: "waiting",
@@ -269,7 +334,9 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
         before.quota !== null &&
         quota !== null &&
         before.quota.periodMs === quota.periodMs &&
-        before.quota.startsAt === quota.startsAt;
+        Number.isInteger(
+          (before.quota.startsAt - quota.startsAt) / quota.periodMs
+        );
 
       ledger.tenants.set(tenantId, {
         countsFrom: samePeriod ? before.countsFrom : at,
