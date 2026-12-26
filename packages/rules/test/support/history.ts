@@ -64,7 +64,7 @@ export const steps = Arbitrary.array(Arbitrary.schema(StepSchema), {
   minLength: 8,
 });
 
-export const cardCount = Schema.Literals([1, 2, 3, 4]);
+export const cardCount = Schema.Literals([1, 2, 3, 4, 8]);
 
 const tenantOf = (job: number) => asTenantId(`tenant-${job % 3}`);
 
