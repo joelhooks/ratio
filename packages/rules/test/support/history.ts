@@ -5,6 +5,7 @@ import type { RatioCommand } from "../../src/commands.ts";
 import { Command } from "../../src/commands.ts";
 import { decide } from "../../src/decide.ts";
 import type { RatioEvent } from "../../src/events.ts";
+import { Event } from "../../src/events.ts";
 import { replay } from "../../src/evolve.ts";
 import type { State } from "../../src/model.ts";
 import {
@@ -136,10 +137,29 @@ const confirmFor = (play: Play, step: Step): RatioCommand => {
   });
 };
 
+const lateConfirmFor = (play: Play, step: Step): RatioCommand => {
+  const released = play.events.filter(Event.guards.CardReleased);
+  const old = released.at(-1 - step.card);
+
+  return Command.cases.ConfirmRelease.make({
+    cardId: old?.card.cardId ?? cardOf(step.card),
+    jobId: old?.jobId ?? asJobId(`job-${step.job}`),
+    lease: old?.card.lease ?? step.minimum,
+  });
+};
+
 const commandFor = (
   play: Play,
   step: Step,
-  last: RatioCommand
+  {
+    last,
+    now,
+    second,
+  }: {
+    readonly last: RatioCommand;
+    readonly now: number;
+    readonly second: number;
+  }
 ): RatioCommand => {
   const { cases } = Command;
   const { jobs } = play.state;
@@ -155,18 +175,17 @@ const commandFor = (
     online: () => cases.CardOnline.make({ cardId }),
     repeat: () => last,
     resize: () => cases.Resize.make({ jobId, maximum, minimum: step.minimum }),
-    stale: () =>
-      cases.ConfirmRelease.make({ cardId, jobId, lease: step.minimum }),
+    stale: () => lateConfirmFor(play, step),
     submit: () =>
       cases.Submit.make({
         job: {
-          holdMs: step.hold * SECOND,
+          holdMs: step.hold * second,
           id: asJobId(`job-${play.state.turn}`),
           maximum,
           minimum: step.minimum,
           pausable: step.pausable,
           priority: step.priority,
-          settleMs: step.settle * SECOND,
+          settleMs: step.settle * second,
           tenantId: tenantOf(step.job),
           weight: step.weight,
         },
@@ -177,9 +196,9 @@ const commandFor = (
           step.quota === null
             ? null
             : {
-                cardSeconds: step.quota,
-                periodMs: 30 * SECOND,
-                startsAt: -7 * SECOND,
+                cardSeconds: Math.ceil((step.quota * second) / SECOND),
+                periodMs: 30 * second,
+                startsAt: -7 * second,
               },
         tenantId: tenantOf(step.job),
         windows:
@@ -187,14 +206,14 @@ const commandFor = (
             ? null
             : [
                 {
-                  endsAt: play.now + step.window * SECOND,
+                  endsAt: now + step.window * second,
                   priority: step.priority === 0 ? null : step.priority + 1,
-                  startsAt: play.now + step.settle * SECOND,
+                  startsAt: now + step.settle * second,
                 },
                 {
-                  endsAt: play.now + 60 * SECOND,
+                  endsAt: now + 60 * second,
                   priority: null,
-                  startsAt: play.now + 40 * SECOND,
+                  startsAt: now + 40 * second,
                 },
               ],
       }),
@@ -221,23 +240,34 @@ export const tickUntil = (play: Play, until: number) => {
   }
 };
 
+export const tickEveryMoment = (play: Play, until: number) => {
+  for (let { now } = play; now <= until; now += 1) {
+    send(play, tick, now);
+  }
+};
+
 export const run = (
   cards: number,
   history: readonly Step[],
-  options: { readonly onTime: boolean }
+  options: {
+    readonly onTime: boolean;
+    readonly second?: number;
+    readonly tickTo?: typeof tickUntil;
+  }
 ) => {
+  const { onTime, second = SECOND, tickTo = tickUntil } = options;
   const play = begin(cards);
   let last: RatioCommand = tick;
 
   for (const step of history) {
-    const wait = options.onTime ? Math.max(0, step.wait) : step.wait;
-    const now = Math.max(0, play.now + wait * SECOND);
+    const wait = onTime ? Math.max(0, step.wait) : step.wait;
+    const now = Math.max(0, play.now + wait * second);
 
-    if (options.onTime) {
-      tickUntil(play, now);
+    if (onTime) {
+      tickTo(play, now);
     }
 
-    last = commandFor(play, step, last);
+    last = commandFor(play, step, { last, now, second });
     send(play, last, now);
   }
 

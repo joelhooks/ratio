@@ -27,13 +27,15 @@ const NOW = 0;
 
 const MOST_WRONGS = 5;
 
-const sizesToTry = [
+type JobKind = Omit<JobSpec, "id">;
+
+const smallSizes = [
   [1, 1],
   [1, 2],
   [2, 2],
 ] as const;
 
-const specsToTry: readonly Omit<JobSpec, "id">[] = sizesToTry.flatMap(
+export const smallKinds: readonly JobKind[] = smallSizes.flatMap(
   ([minimum, maximum]) =>
     [0, 1, 2].flatMap((priority) =>
       [false, true].map((pausable) => ({
@@ -84,7 +86,7 @@ const cardKey = ({ holder, online }: Card) =>
 const cardsHeld = (state: State, job: Job) =>
   state.cards.filter(({ holder }) => holder?.jobId === job.id).length;
 
-const [leavingSpec] = specsToTry;
+const [leavingKind] = smallKinds;
 
 const simplify = (state: State, allSeen: boolean): State => {
   const live = state.jobs.filter((job) => !isLeaving(job));
@@ -105,7 +107,7 @@ const simplify = (state: State, allSeen: boolean): State => {
       .toSorted(
         (left, right) => cardsHeld(state, right) - cardsHeld(state, left)
       )
-      .map((job) => ({ ...job, ...leavingSpec })),
+      .map((job) => ({ ...job, ...leavingKind })),
   ];
 
   const names = new Map(
@@ -163,22 +165,38 @@ const keyOf = (state: State) =>
     ...state.cards.map(cardKey),
     ...state.jobs.map(
       (job) =>
-        `${job.phase._tag[0]}${turnOf(job)}${job.minimum}${job.maximum}${job.priority}${job.pausable ? "p" : "k"}`
+        `${job.phase._tag[0]}${turnOf(job)}${job.minimum}${job.maximum}${job.priority}${job.pausable ? "p" : "k"}${job.weight}${job.holdMs}`
     ),
   ].join("/");
+
+interface WalkOptions {
+  readonly cards: number;
+  readonly jobs: number;
+  readonly mostStates: number;
+  readonly kinds: readonly JobKind[];
+}
 
 interface Move {
   readonly command: RatioCommand;
   readonly helps: boolean;
 }
 
-const movesFrom = (state: State, jobs: number): readonly Move[] => {
+const movesFrom = (
+  state: State,
+  { jobs, kinds }: WalkOptions
+): readonly Move[] => {
   const seen = state.jobs.length + state.ended.length;
   const { cases } = Command;
 
+  const jobSizes = Arr.dedupeWith(
+    kinds,
+    (left, right) =>
+      left.minimum === right.minimum && left.maximum === right.maximum
+  );
+
   return [
     ...(seen < jobs
-      ? specsToTry.map((spec) => ({
+      ? kinds.map((spec) => ({
           command: cases.Submit.make({ job: { ...spec, id: asJobId("new") } }),
           helps: true,
         }))
@@ -189,7 +207,7 @@ const movesFrom = (state: State, jobs: number): readonly Move[] => {
         helps: PhaseSchema.guards.Running(phase),
       },
       { command: cases.Cancel.make({ jobId: id }), helps: false },
-      ...sizesToTry.map(([minimum, maximum]) => ({
+      ...jobSizes.map(({ maximum, minimum }) => ({
         command: cases.Resize.make({ jobId: id, maximum, minimum }),
         helps: false,
       })),
@@ -281,11 +299,7 @@ const countStuck = (
   return parents.length - canFinish.size;
 };
 
-export const walk = (options: {
-  readonly cards: number;
-  readonly jobs: number;
-  readonly mostStates: number;
-}): WalkReport => {
+export const walk = (options: WalkOptions): WalkReport => {
   let start = initialState;
 
   for (let card = 0; card < options.cards; card += 1) {
@@ -342,7 +356,7 @@ export const walk = (options: {
 
     note(wrongsAt(state), () => JSON.stringify(state));
 
-    for (const { command, helps } of movesFrom(state, options.jobs)) {
+    for (const { command, helps } of movesFrom(state, options)) {
       const { next, wrongs: found } = wrongsAfter(state, command);
 
       note(

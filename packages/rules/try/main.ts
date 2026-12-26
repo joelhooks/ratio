@@ -3,7 +3,7 @@ import { Array as Arr, Console, Effect, Option } from "effect";
 import { Argument, Command, Flag, TerminalCapabilities } from "effect/cli";
 
 import { withCrowd } from "./crowd.ts";
-import { builtIn, loadScenario } from "./load.ts";
+import { BrokenScenario, builtIn, loadScenario } from "./load.ts";
 import {
   BOLD,
   DIM,
@@ -26,7 +26,11 @@ const play = Effect.fn("Try.play")(function* play(
   const { canColor } = yield* TerminalCapabilities.TerminalCapabilities;
   const paint = canColor ? inColour : plain;
   const plan = yield* withCrowd(yield* loadScenario(name), seed);
-  const moments = simulate(plan);
+
+  const moments = yield* Effect.try({
+    catch: (cause) => new BrokenScenario({ cause, scenario: name }),
+    try: () => simulate(plan),
+  });
 
   const tenantOf = new Map<string, string>(
     plan.jobs.map(({ id, tenant }) => [id, tenant])
@@ -88,6 +92,9 @@ const command = Command.make(
 
 const program = command.pipe(
   Command.run({ version: "0.1.0" }),
+  Effect.tapErrorTag(["NoSuchScenario", "BrokenScenario"], ({ message }) =>
+    Console.error(`\n  ${message}\n`)
+  ),
   Effect.provide(NodeServices.layer)
 );
 

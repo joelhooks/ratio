@@ -9,7 +9,6 @@ Still missing:
 - somewhere to store the state and the events
 - an API, sign-in and roles
 - the helper that starts and stops real jobs on real cards
-- proof that the tests catch planted mistakes in every rule
 
 ## What it does
 
@@ -104,7 +103,9 @@ A later job may start ahead of the first one only if it can't hold it up. So eve
 ## How it's tested
 
 - **Any history.** Generated commands, including late, repeated and out-of-order ones, are checked against a separate simple model that shares no scheduling code with the rules.
-- **Every state.** A walk visits every state that 2 cards and 3 jobs can reach, checks the promises in each one, and proves that every job can still finish from there. It fails if it can't visit them all.
+- **Every state of a small setup.** A walk visits every state that 2 cards and 3 jobs can reach, checks the promises in each one, and proves that every job can still finish from there. The jobs come from 18 fixed kinds: 3 sizes, 3 priorities, pausable or not. It doesn't cover every possible job, or time passing. It fails if it can't visit every state.
+- **Random kinds.** A smaller walk does the same for 3 cards and 3 jobs, with one or two job kinds picked at random on each run.
+- **Ticks.** Sending a `Tick` only when `nextTick` says so gives the same events as sending one every moment.
 
 ```sh
 pnpm check

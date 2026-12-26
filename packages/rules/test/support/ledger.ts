@@ -171,9 +171,14 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
       take(ledger, jobId, card, at);
     },
     CardRecalled: ({ at, card, jobId }) => {
-      const holder = ledger.cards.get(card.cardId)?.holder;
+      const held = ledger.cards.get(card.cardId);
+      const holder = held?.holder;
 
-      if (holder?.job !== jobId || holder.recalledAt !== null) {
+      if (
+        holder?.job !== jobId ||
+        holder.recalledAt !== null ||
+        held?.lease !== card.lease
+      ) {
         ledger.wrongs.push(`${card.cardId} was recalled from ${jobId} wrongly`);
 
         return;
@@ -187,7 +192,8 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
       if (
         !held?.holder ||
         held.holder.job !== jobId ||
-        held.holder.recalledAt === null
+        held.holder.recalledAt === null ||
+        held.lease !== card.lease
       ) {
         ledger.wrongs.push(`${card.cardId} was released by ${jobId} wrongly`);
 
@@ -231,9 +237,17 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
       }
     },
     JobStarted: ({ at, cards, jobId }) => {
+      const settleMs = ledger.jobs.get(jobId)?.spec.settleMs ?? 0;
+
       move(ledger, jobId, "running", at);
 
       for (const card of cards) {
+        if ((ledger.cards.get(card.cardId)?.freeSince ?? 0) + settleMs > at) {
+          ledger.wrongs.push(
+            `${jobId} started before its settle time was over`
+          );
+        }
+
         take(ledger, jobId, card, at);
       }
     },

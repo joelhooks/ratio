@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Path, Schema } from "effect";
+import { Effect, FileSystem, Path, Runtime, Schema } from "effect";
 
 import { readScenario } from "./scenario.ts";
 
@@ -8,17 +8,24 @@ class NoSuchScenario extends Schema.TaggedError<
   NoSuchScenario,
   { readonly brand: unique symbol }
 >()("NoSuchScenario", { cause: Schema.Defect(), scenario: Schema.String }) {
+  override readonly [Runtime.errorReported] = false;
+
   override get message() {
     return `There is no scenario \`${this.scenario}\`. Fix: use one of ${builtIn.join(", ")}, or a path like \`./my.json\`.`;
   }
 }
 
-class BrokenScenario extends Schema.TaggedError<
+export class BrokenScenario extends Schema.TaggedError<
   BrokenScenario,
   { readonly brand: unique symbol }
 >()("BrokenScenario", { cause: Schema.Defect(), scenario: Schema.String }) {
+  override readonly [Runtime.errorReported] = false;
+
   override get message() {
-    return `The scenario \`${this.scenario}\` can't be read. ${String(this.cause)}. Fix: compare it with \`packages/rules/scenarios/borrow.json\`.`;
+    const why =
+      this.cause instanceof Error ? this.cause.message : String(this.cause);
+
+    return `The scenario \`${this.scenario}\` doesn't work. ${why}. Fix: compare it with \`packages/rules/scenarios/borrow.json\`.`;
   }
 }
 

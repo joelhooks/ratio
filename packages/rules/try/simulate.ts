@@ -16,6 +16,8 @@ import type { ScenarioJob, ScenarioPlan } from "./scenario.ts";
 
 export const MINUTE = 60_000;
 
+const MOST_STEPS = 10_000;
+
 const MOST_MOMENTS = 100_000;
 
 export interface Moment {
@@ -94,7 +96,7 @@ class Simulation {
       const next = this.#nextMoment();
 
       if (next > this.#until || next === Number.POSITIVE_INFINITY) {
-        break;
+        return this.#moments;
       }
 
       this.#work(next - this.#now);
@@ -102,7 +104,9 @@ class Simulation {
       this.#settleMoment();
     }
 
-    return this.#moments;
+    throw new Error(
+      `It still isn't over after ${MOST_MOMENTS} changes, so some job may never get its cards. Set \`until\` to stop at a given minute`
+    );
   }
 
   #send(command: RatioCommand) {
@@ -163,8 +167,18 @@ class Simulation {
   #settleMoment() {
     this.#send(Command.cases.Tick.make({}));
 
-    while (this.#finishOne() || this.#releaseOne() || this.#admitOne()) {
+    for (
+      let step = 0;
+      this.#finishOne() || this.#releaseOne() || this.#admitOne();
+      step += 1
+    ) {
       this.#noteStarts();
+
+      if (step > MOST_STEPS) {
+        throw new Error(
+          `Cards keep changing hands at minute ${this.#now / MINUTE}, so the rules never settle. That is a bug in the rules`
+        );
+      }
     }
 
     this.#noteStarts();

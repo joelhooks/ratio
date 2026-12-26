@@ -17,6 +17,7 @@ import {
   run,
   send,
   steps,
+  tickEveryMoment,
   tickUntil,
 } from "./support/history.ts";
 import type { Batch } from "./support/judge.ts";
@@ -171,6 +172,23 @@ describe("any history of commands, late, repeated or out of order", () => {
       expect(decide(state, tick, between)).toStrictEqual([]);
     },
     check
+  );
+
+  it.prop(
+    "ticking only when a tick is due gives the same events as ticking every moment",
+    inputs,
+    ({ cards, history }) => {
+      const when = { onTime: true, second: 40 };
+      const due = run(cards, history, when);
+
+      const always = run(cards, history, {
+        ...when,
+        tickTo: tickEveryMoment,
+      });
+
+      expect(due.events).toStrictEqual(always.events);
+    },
+    { arbitrary: { runs: 150, size: 60 } }
   );
 
   it.prop(
