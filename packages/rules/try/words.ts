@@ -70,8 +70,10 @@ const pauseLine = ({ jobId, reason, wantedBy }: EventOf<"JobPaused">) =>
   );
 
 const lettingGo = {
-  "not-allowed": "it can't start now",
+  "card-offline": "a card went offline",
+  "not-allowed": "it isn't allowed to run now",
   "out-of-reach": "it can't get enough of them",
+  taken: "something more important took them",
 };
 
 const idleKey = Match.type<IdleCard>().pipe(
@@ -213,14 +215,7 @@ class Narrator {
           );
         }
       },
-      CardsReserved: ({ jobId, reason }) => {
-        if (reason === "out-of-reach" || reason === "not-allowed") {
-          say(
-            jobId,
-            `no cards are kept for ${jobId} any more: ${lettingGo[reason]}`
-          );
-        }
-      },
+      CardsReserved: () => 0,
       CardWentOffline: ({ cardId }) => {
         say(null, `card ${cardId} goes offline`);
       },
@@ -249,6 +244,12 @@ class Narrator {
         say(
           job.id,
           `${job.id} gets in line for ${howMany(job.minimum, job.maximum)}`
+        );
+      },
+      ReservationLost: ({ jobId, reason }) => {
+        say(
+          jobId,
+          `no cards are kept for ${jobId} any more: ${lettingGo[reason]}`
         );
       },
       TenantSet: () => 0,

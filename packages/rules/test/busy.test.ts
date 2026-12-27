@@ -2,13 +2,27 @@ import { describe, expect, it } from "@effect/vitest";
 
 import { Event } from "../src/events.ts";
 import type { Turn } from "./support/busy.ts";
-import { busyCards, busySteps, roundsFor, runBusy } from "./support/busy.ts";
+import {
+  busyCards,
+  busySteps,
+  layeredCards,
+  layeredSteps,
+  roundsFor,
+  runBusy,
+  runLayered,
+} from "./support/busy.ts";
+import { letGo } from "./support/history.ts";
 import {
   cheapestPaused,
+  holdsKept,
+  littleTaken,
+  minimumsKept,
   neverFlaps,
   oneCollector,
   oneHolder,
   restsWell,
+  sizes,
+  truthfulLosses,
 } from "./support/judge.ts";
 
 const inputs = { cards: busyCards, history: busySteps };
@@ -87,5 +101,33 @@ describe("full cards and jobs that can be paused", () => {
       expect(restsWell(play.ledger, play.now)).toStrictEqual([]);
     },
     check
+  );
+});
+
+describe("five priorities, with cards on their way back", () => {
+  it.prop(
+    "nobody is paused for nothing, and kept cards are lost only for the reason given",
+    { cards: layeredCards, history: layeredSteps },
+    ({ cards, history }) => {
+      const play = runLayered(cards, history);
+
+      for (const promise of [
+        oneHolder,
+        sizes,
+        minimumsKept,
+        holdsKept,
+        littleTaken,
+        cheapestPaused,
+        oneCollector,
+        neverFlaps,
+        truthfulLosses,
+      ]) {
+        expect(play.batches.flatMap(promise)).toStrictEqual([]);
+      }
+
+      expect(letGo(play)).toBe(true);
+      expect(restsWell(play.ledger, play.now)).toStrictEqual([]);
+    },
+    { arbitrary: { runs: 3000, size: 60 } }
   );
 });

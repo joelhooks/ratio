@@ -2,7 +2,6 @@ import { Array as Arr } from "effect";
 
 import type { RatioCommand } from "../../src/commands.ts";
 import { Command } from "../../src/commands.ts";
-import { decide } from "../../src/decide.ts";
 import { replay } from "../../src/evolve.ts";
 import type { Card, Job, JobSpec, State } from "../../src/model.ts";
 import {
@@ -13,6 +12,7 @@ import {
   PhaseSchema,
 } from "../../src/model.ts";
 import { isRefusal } from "../../src/refusals.ts";
+import { decideFully } from "./decision.ts";
 import {
   cheapestPaused,
   holdsKept,
@@ -67,7 +67,7 @@ const turnOf = ({ phase }: Job) =>
   });
 
 const reservedFor = ({ phase }: Job) =>
-  PhaseSchema.guards.Waiting(phase) ? phase.reserved : 0;
+  PhaseSchema.guards.Waiting(phase) && phase.reserved ? 1 : 0;
 
 const turnGroups = (jobs: readonly Job[]) => {
   const groups = new Map<string, number>();
@@ -241,7 +241,7 @@ const movesFrom = (
 };
 
 const wrongsAt = (state: State): readonly string[] => {
-  const again = decide(state, Command.cases.Tick.make({}), NOW);
+  const again = decideFully(state, Command.cases.Tick.make({}), NOW);
 
   const isQuiet = state.cards.every(
     ({ holder, online }) => !online || holder?.recalled !== true
@@ -254,7 +254,7 @@ const wrongsAt = (state: State): readonly string[] => {
 };
 
 const wrongsAfter = (before: State, command: RatioCommand) => {
-  const events = decide(before, command, NOW);
+  const events = decideFully(before, command, NOW);
 
   if (isRefusal(events) || events.length === 0) {
     return { next: before, wrongs: Arr.empty<string>() };
@@ -315,7 +315,7 @@ export const walk = (options: WalkOptions): WalkReport => {
   let start = initialState;
 
   for (let card = 0; card < options.cards; card += 1) {
-    const online = decide(
+    const online = decideFully(
       start,
       Command.cases.CardOnline.make({ cardId: asCardId(`card-${card}`) }),
       NOW

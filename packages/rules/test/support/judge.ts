@@ -1,4 +1,4 @@
-import type { RatioEvent } from "../../src/events.ts";
+import type { EventOf, RatioEvent } from "../../src/events.ts";
 import { Event } from "../../src/events.ts";
 import {
   cardsOf,
@@ -17,6 +17,7 @@ import {
   wouldHoldUp,
 } from "./facts.ts";
 import type { Ledger, LedgerJob } from "./ledger.ts";
+import { reservedFor } from "./ledger.ts";
 
 export interface Batch {
   readonly after: Ledger;
@@ -190,7 +191,7 @@ const leastReachOf = ({ after, now }: Batch, job: LedgerJob) => {
   const reserved = sumOver(line, (other) =>
     other === job || line.indexOf(other) < line.indexOf(job)
       ? 0
-      : other.reserved
+      : reservedFor(other)
   );
 
   return onlineCount(after) - ahead - lost - reserved;
@@ -236,7 +237,9 @@ export const littleTaken = (batch: Batch) => {
 
   const wanted =
     sumOver(lineIn(after, now), (job) =>
-      priorityOf(after, job, now) >= lowest ? job.spec.minimum : job.reserved
+      priorityOf(after, job, now) >= lowest
+        ? job.spec.minimum
+        : reservedFor(job)
     ) +
     runningIn(after).reduce(
       (total, { id, spec }) =>
@@ -271,6 +274,10 @@ const costOf = (
     sumOver(set, (job) =>
       priorityOf(after, job, now) === priority ? job.spec.minimum : 0
     )
+  ),
+  ...priorities.map(
+    (priority) =>
+      set.filter((job) => priorityOf(after, job, now) === priority).length
   ),
   ...priorities.flatMap((priority) => {
     const places = set
@@ -321,7 +328,7 @@ export const cheapestPaused = (batch: Batch) => {
 
     const isSettlingAhead = line
       .slice(0, line.indexOf(taker))
-      .some(({ reserved, spec }) => reserved === 0 && spec.settleMs > 0);
+      .some(({ reserved, spec }) => !reserved && spec.settleMs > 0);
 
     const isStillGrowing = events.some((event) => {
       const started = Event.guards.JobStarted(event)
@@ -339,9 +346,16 @@ export const cheapestPaused = (batch: Batch) => {
       return [];
     }
 
+    const stopped = events.flatMap((event) =>
+      Event.guards.JobPaused(event) && event.reason !== "higher-priority"
+        ? [event.jobId]
+        : []
+    );
+
     const could = [...after.jobs.values()].filter(
       (job) =>
         before.jobs.get(job.id)?.status === "running" &&
+        !stopped.some((jobId) => jobId === job.id) &&
         job.spec.pausable &&
         priorityOf(after, job, now) < mine
     );
@@ -358,7 +372,9 @@ export const cheapestPaused = (batch: Batch) => {
           : job.spec.minimum;
       }) -
       sumOver(line, (job) =>
-        job === taker || priorityOf(after, job, now) < mine ? 0 : job.reserved
+        job === taker || priorityOf(after, job, now) < mine
+          ? 0
+          : reservedFor(job)
       );
 
     const needed =
@@ -390,11 +406,13 @@ export const cheapestPaused = (batch: Batch) => {
   });
 };
 
-export const oneCollector = ({ after, events }: Batch) => {
+export const oneCollector = ({ after, before, events }: Batch) => {
   const named = new Set(
     [...recalls(events), ...events.filter(Event.guards.JobPaused)].flatMap(
       ({ wantedBy }) =>
-        wantedBy !== null && after.jobs.get(wantedBy)?.status === "waiting"
+        wantedBy !== null &&
+        after.jobs.get(wantedBy)?.status === "waiting" &&
+        before.jobs.get(wantedBy)?.reserved !== true
           ? [wantedBy]
           : []
     )
@@ -413,27 +431,114 @@ export const offlineAsked = ({ after }: Batch) =>
   );
 
 export const neverFlaps = ({ events }: Batch) => {
-  const gaveUp = new Set<string>();
-  const lostCard = new Set<string>();
+  const seen = new Set<string>();
 
-  return events.filter(Event.guards.CardsReserved).flatMap((event) => {
-    if (event.reason === "out-of-reach") {
-      gaveUp.add(event.jobId);
+  return events.flatMap((event) => {
+    if (
+      !Event.guards.CardsReserved(event) &&
+      !Event.guards.ReservationLost(event)
+    ) {
+      return [];
     }
 
-    if (event.reason === "card-offline" && lostCard.has(event.jobId)) {
-      return [`${event.jobId} lost the same kept cards twice`];
-    }
+    const isRepeat = seen.has(event.jobId);
+    seen.add(event.jobId);
 
-    if (event.reason === "card-offline") {
-      lostCard.add(event.jobId);
-    }
-
-    return event.reason === "kept" && gaveUp.has(event.jobId)
-      ? [`${event.jobId} gave up its cards and kept them again`]
+    return isRepeat
+      ? [`cards came and went for ${event.jobId} in one decision`]
       : [];
   });
 };
+
+const roomFor = (
+  { after, now }: Batch,
+  job: LedgerJob,
+  others: readonly LedgerJob[]
+) => {
+  const mine = priorityOf(after, job, now);
+
+  const lent = sumOver(runningIn(after), (other) => {
+    const theirs = priorityOf(after, other, now);
+
+    if (other === job) {
+      return 0;
+    }
+
+    if (theirs > mine) {
+      return other.spec.maximum;
+    }
+
+    return theirs === mine && isInHold(other, now)
+      ? keptBy(after, other.id)
+      : other.spec.minimum;
+  });
+
+  return (
+    onlineCount(after) - lent - sumOver(others, ({ spec }) => spec.minimum)
+  );
+};
+
+const wasNeeded = (batch: Batch, loser: LedgerJob) => {
+  const { after, events, now } = batch;
+  const line = lineIn(after, now).filter((job) => job !== loser);
+
+  return events.some((event) => {
+    const taker =
+      Event.guards.CardsReserved(event) && event.jobId !== loser.id
+        ? after.jobs.get(event.jobId)
+        : undefined;
+
+    if (
+      taker === undefined ||
+      priorityOf(after, taker, now) <= priorityOf(after, loser, now)
+    ) {
+      return false;
+    }
+
+    const others = line.filter((job) => {
+      const ahead =
+        priorityOf(after, job, now) - priorityOf(after, taker, now) ||
+        taker.place - job.place;
+
+      return job !== taker && (job.reserved || ahead > 0);
+    });
+
+    return roomFor(batch, taker, [...others, loser]) < taker.spec.minimum;
+  });
+};
+
+const isTrueLoss = (
+  batch: Batch,
+  loser: LedgerJob,
+  reason: EventOf<"ReservationLost">["reason"]
+) => {
+  const { after, events, now } = batch;
+  const stop = stopOf(after, loser, now);
+  const lostCard = events.some(Event.guards.CardWentOffline);
+
+  if (reason === "not-allowed" || stop !== null) {
+    return reason === "not-allowed" && stop !== null;
+  }
+
+  if (reason === "taken") {
+    return wasNeeded(batch, loser);
+  }
+
+  const canShrink =
+    events.some(Event.guards.JobResized) ||
+    [...after.tenants.values()].some(({ windows }) => windows !== null);
+
+  return reason === "card-offline" ? lostCard : !lostCard && canShrink;
+};
+
+export const truthfulLosses = (batch: Batch) =>
+  batch.events.filter(Event.guards.ReservationLost).flatMap((event) => {
+    const loser = batch.after.jobs.get(event.jobId);
+
+    return loser !== undefined && isTrueLoss(batch, loser, event.reason)
+      ? []
+      : [`${event.jobId} lost its kept cards, and ${event.reason} isn't why`];
+  });
 
 export const chargesRight = ({ after, events }: Batch) =>
   events.filter(Event.guards.CardReleased).flatMap(({ at, charge, jobId }) => {
@@ -517,6 +622,31 @@ const isRipe = (ledger: Ledger, job: LedgerJob, taken: number, now: number) =>
     .slice(taken, taken + job.spec.minimum)
     .every((freeSince) => freeSince + job.spec.settleMs <= now);
 
+const couldStart = (
+  ledger: Ledger,
+  {
+    job,
+    line,
+    settling,
+  }: {
+    readonly job: LedgerJob;
+    readonly line: readonly LedgerJob[];
+    readonly settling: number;
+  },
+  now: number
+) => {
+  const free = freeCards(ledger).length;
+
+  const ahead = sumOver(line.slice(0, line.indexOf(job)), (other) =>
+    other.reserved || other.spec.minimum > free ? 0 : other.spec.minimum
+  );
+
+  const taken = settling + ahead;
+  const fits = ahead === 0 || taken + job.spec.minimum <= free;
+
+  return fits && isRipe(ledger, job, taken, now);
+};
+
 export const accountForIdle = (ledger: Ledger, now: number) => {
   const free = freeCards(ledger).length;
   const line = lineIn(ledger, now);
@@ -526,15 +656,12 @@ export const accountForIdle = (ledger: Ledger, now: number) => {
   let settling = 0;
 
   for (const job of line) {
-    if (job.reserved > 0) {
-      if (
-        job.reserved < job.spec.minimum ||
-        isRipe(ledger, job, settling, now)
-      ) {
-        wrongs.push(`${job.id} has ${job.reserved} cards kept for nothing`);
+    if (job.reserved) {
+      if (couldStart(ledger, { job, line, settling }, now)) {
+        wrongs.push(`${job.id} has cards kept for nothing`);
       }
 
-      settling += job.reserved;
+      settling += reservedFor(job);
     }
   }
 
@@ -549,7 +676,7 @@ export const accountForIdle = (ledger: Ledger, now: number) => {
       const left = free - settling;
 
       if (
-        job.reserved > 0 ||
+        job.reserved ||
         priorityOf(ledger, job, now) !== priority ||
         job.spec.minimum > left
       ) {
@@ -598,13 +725,13 @@ const lineMoves = (ledger: Ledger, now: number) => {
   const line = lineIn(ledger, now);
   const running = runningIn(ledger);
   const wrongs: string[] = [];
-  let settling = sumOver(line, ({ reserved }) => reserved);
+  let settling = sumOver(line, reservedFor);
 
-  for (const job of line.filter(({ reserved }) => reserved === 0)) {
+  for (const job of line.filter(({ reserved }) => !reserved)) {
     const mine = priorityOf(ledger, job, now);
 
     const lower = sumOver(line, (other) =>
-      priorityOf(ledger, other, now) < mine ? other.reserved : 0
+      priorityOf(ledger, other, now) < mine ? reservedFor(other) : 0
     );
 
     const lent = sumOver(running, (other) => {

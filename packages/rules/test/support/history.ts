@@ -3,7 +3,6 @@ import * as Arbitrary from "effect/Arbitrary";
 
 import type { RatioCommand } from "../../src/commands.ts";
 import { Command } from "../../src/commands.ts";
-import { decide } from "../../src/decide.ts";
 import type { RatioEvent } from "../../src/events.ts";
 import { Event } from "../../src/events.ts";
 import { replay } from "../../src/evolve.ts";
@@ -16,6 +15,7 @@ import {
 } from "../../src/model.ts";
 import { nextTick } from "../../src/next-tick.ts";
 import { isRefusal } from "../../src/refusals.ts";
+import { decideFully } from "./decision.ts";
 import type { Batch } from "./judge.ts";
 import type { Ledger } from "./ledger.ts";
 import { emptyLedger, record } from "./ledger.ts";
@@ -79,7 +79,7 @@ export interface Play {
 }
 
 export const send = (play: Play, command: RatioCommand, now = play.now) => {
-  const events = decide(play.state, command, now);
+  const events = decideFully(play.state, command, now);
   const at = Math.max(now, play.state.clock);
 
   play.now = Math.max(play.now, now);

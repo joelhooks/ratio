@@ -316,5 +316,9 @@ export const decide = (
     return direct;
   }
 
-  return [...direct, ...settle(replay(state, direct), at)];
+  const shortReason = direct.some(Event.guards.CardWentOffline)
+    ? "card-offline"
+    : "out-of-reach";
+
+  return [...direct, ...settle(replay(state, direct), at, shortReason)];
 };

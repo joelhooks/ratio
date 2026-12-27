@@ -82,13 +82,20 @@ const cardsOf = (play: Play, id: string) =>
 const refusalOf = (answer: ReturnType<typeof send>) =>
   isRefusal(answer) ? answer._tag : "accepted";
 
-const reservedBy = (play: Play, id: string) => {
+const isReserved = (play: Play, id: string) => {
   const phase = play.state.jobs.find((job) => job.id === id)?.phase;
 
-  return phase !== undefined && PhaseSchema.guards.Waiting(phase)
-    ? phase.reserved
-    : 0;
+  return (
+    phase !== undefined && PhaseSchema.guards.Waiting(phase) && phase.reserved
+  );
 };
+
+const lossesIn = (answer: ReturnType<typeof send>) =>
+  isRefusal(answer)
+    ? []
+    : answer
+        .filter(Event.guards.ReservationLost)
+        .map(({ jobId, reason }) => [jobId, reason]);
 
 const pausable = { pausable: true };
 
@@ -118,7 +125,7 @@ describe("cards kept for the job somebody was paused for", () => {
     send(play, submit("model", [3, 3], { priority: 1 }));
     send(play, submit("top", [1, 1], { priority: 0 }));
 
-    expect(reservedBy(play, "model")).toBe(3);
+    expect(isReserved(play, "model")).toBe(true);
     expect(letGo(play)).toBe(true);
     expect(cardsOf(play, "model")).toBe(3);
   });
@@ -127,19 +134,19 @@ describe("cards kept for the job somebody was paused for", () => {
     const play = begin(2);
     send(play, submit("render", [2, 2], pausable));
     send(play, submit("model", [2, 2], { priority: 1 }));
-    expect(reservedBy(play, "model")).toBe(2);
+    expect(isReserved(play, "model")).toBe(true);
 
     send(play, submit("urgent", [1, 2], { priority: 2 }));
-    expect(reservedBy(play, "model")).toBe(0);
+    expect(isReserved(play, "model")).toBe(false);
     expect(letGo(play)).toBe(true);
     expect(cardsOf(play, "urgent")).toBe(2);
     expect(explainIdle(play.state, play.now)).toStrictEqual([]);
 
     expect(
       play.events.flatMap((event) =>
-        Event.guards.CardsReserved(event) ? [event.reason] : []
+        Event.guards.ReservationLost(event) ? [event.reason] : []
       )
-    ).toContain("out-of-reach");
+    ).toStrictEqual(["taken"]);
   });
 
   it("a more important job starts on one at once, and its equal pays it back", () => {
@@ -147,17 +154,61 @@ describe("cards kept for the job somebody was paused for", () => {
     send(play, submit("top", [1, 3], { priority: 2 }));
     send(play, submit("render", [2, 3], pausable));
     send(play, submit("model", [3, 3], { priority: 1 }));
-    expect(reservedBy(play, "model")).toBe(3);
+    expect(isReserved(play, "model")).toBe(true);
     send(play, release(play, 3));
 
     const events = send(play, submit("urgent", [1, 1], { priority: 2 }));
 
     expect(cardsOf(play, "urgent")).toBe(1);
-    expect(reservedBy(play, "model")).toBe(3);
+    expect(isReserved(play, "model")).toBe(true);
 
     expect(
       isRefusal(events) ? [] : events.filter(Event.guards.CardRecalled)
     ).toMatchObject([{ jobId: "top", wantedBy: "urgent" }]);
+  });
+
+  it("borrowed cards pay for a newcomer before kept ones, at every priority below it", () => {
+    for (const hasReleased of [true, false]) {
+      const play = begin(6);
+      send(play, submit("top", [1, 3], { priority: 2 }));
+      send(play, submit("render", [2, 3], pausable));
+      send(play, submit("model", [3, 3], { priority: 1 }));
+
+      if (hasReleased) {
+        send(play, release(play, 3));
+      }
+
+      const events = send(play, submit("urgent", [1, 1], { priority: 3 }));
+
+      expect(isReserved(play, "model")).toBe(true);
+      expect(
+        isRefusal(events) ? [] : events.filter(Event.guards.CardRecalled)
+      ).toMatchObject([{ jobId: "top", wantedBy: "urgent" }]);
+
+      letGo(play);
+      expect(cardsOf(play, "urgent")).toBe(1);
+      expect(cardsOf(play, "model")).toBe(3);
+    }
+  });
+
+  it("nobody is paused for nothing when a newcomer arrives", () => {
+    for (const hasReleased of [true, false]) {
+      const play = begin(4);
+      send(play, submit("render", [1, 1], pausable));
+      send(play, submit("batch", [1, 2], { ...pausable, priority: 2 }));
+      send(play, submit("model", [2, 2], { ...pausable, priority: 1 }));
+
+      if (hasReleased) {
+        send(play, release(play, 0));
+      }
+
+      send(play, submit("urgent", [1, 1], { ...pausable, priority: 3 }));
+      letGo(play);
+
+      expect(cardsOf(play, "urgent")).toBe(1);
+      expect(cardsOf(play, "batch")).toBe(1);
+      expect(cardsOf(play, "model")).toBe(2);
+    }
   });
 
   it("a card that breaks isn't replaced by a more important job's", () => {
@@ -165,16 +216,16 @@ describe("cards kept for the job somebody was paused for", () => {
     send(play, submit("top", [1, 3], { priority: 2 }));
     send(play, submit("render", [2, 3], pausable));
     send(play, submit("model", [3, 3], { priority: 1 }));
-    expect(reservedBy(play, "model")).toBe(3);
+    expect(isReserved(play, "model")).toBe(true);
 
     const events = send(play, offline(3));
 
-    expect(reservedBy(play, "model")).toBe(0);
+    expect(isReserved(play, "model")).toBe(false);
     expect(cardsOf(play, "top")).toBe(3);
 
     expect(
-      isRefusal(events) ? [] : events.findLast(Event.guards.CardsReserved)
-    ).toMatchObject({ jobId: "model", reason: "out-of-reach" });
+      isRefusal(events) ? [] : events.findLast(Event.guards.ReservationLost)
+    ).toMatchObject({ jobId: "model", reason: "card-offline" });
   });
 
   it("are kept once when a more important job shrinks at the same moment", () => {
@@ -187,11 +238,124 @@ describe("cards kept for the job somebody was paused for", () => {
 
     expect(
       isRefusal(events) ? [] : events.filter(Event.guards.CardsReserved)
-    ).toMatchObject([{ count: 2, jobId: "model", reason: "kept" }]);
+    ).toMatchObject([{ jobId: "model" }]);
 
     letGo(play);
     expect(cardsOf(play, "top")).toBe(6);
     expect(cardsOf(play, "model")).toBe(2);
+  });
+
+  it("a job's cards are kept while others are already on their way back", () => {
+    const play = begin(4);
+    send(play, submit("done", [1, 1], pausable));
+    send(play, submit("old", [1, 1], pausable));
+    send(play, submit("new", [1, 1], pausable));
+    send(play, submit("batch", [1, 4], { ...pausable, priority: 2 }));
+    send(play, finish("done"));
+    send(play, submit("model", [2, 2], { ...pausable, priority: 1 }));
+
+    expect(isReserved(play, "model")).toBe(true);
+
+    letGo(play);
+    expect(cardsOf(play, "model")).toBe(2);
+    expect(cardsOf(play, "batch")).toBe(2);
+  });
+
+  it("a job that asks for more keeps its cards if it can still get them", () => {
+    const play = begin(4);
+    send(play, submit("old", [1, 1], pausable));
+    send(play, submit("render", [2, 2], pausable));
+    send(play, submit("model", [2, 2], { priority: 1 }));
+    expect(isReserved(play, "model")).toBe(true);
+
+    const events = send(play, resize("model", 4, 4));
+
+    expect(
+      isRefusal(events) ? [] : events.map(({ _tag }) => _tag)
+    ).toStrictEqual([
+      "JobResized",
+      "JobPaused",
+      "CardRecalled",
+      "CardRecalled",
+    ]);
+
+    letGo(play);
+    expect(cardsOf(play, "model")).toBe(4);
+  });
+
+  it("a job that asks for more than it can get loses them, out of reach", () => {
+    const play = begin(4);
+    send(play, submit("fixed", [1, 1]));
+    send(play, submit("render", [2, 2], pausable));
+    send(play, submit("model", [2, 2], { priority: 1 }));
+
+    const events = send(play, resize("model", 4, 4));
+
+    expect(lossesIn(events)).toStrictEqual([["model", "out-of-reach"]]);
+    letGo(play);
+    expect(cardsOf(play, "render")).toBe(2);
+  });
+
+  it("a job waiting on a card that goes offline loses them for that reason", () => {
+    const play = begin(5);
+    const lab = { ...pausable, tenantId: asTenantId("lab") };
+    send(play, submit("model", [2, 2], { priority: 1 }));
+    send(play, submit("render", [3, 3], lab));
+    send(play, setTenant(null, []));
+    send(play, setTenant(null, null));
+    send(play, resize("model", 3, 3));
+    expect(isReserved(play, "model")).toBe(true);
+
+    expect(lossesIn(send(play, offline(0)))).toStrictEqual([
+      ["model", "card-offline"],
+    ]);
+  });
+
+  it("the last in line loses them first", () => {
+    const start = () => {
+      const play = begin(4);
+      send(play, submit("old", [2, 2], pausable));
+      send(play, submit("new", [2, 2], pausable));
+      send(play, submit("first", [2, 2], { priority: 2, settleMs: 10 }));
+      letGo(play);
+      send(play, submit("second", [2, 2], { priority: 1 }));
+
+      return play;
+    };
+
+    const broken = start();
+    const taken = start();
+
+    expect(lossesIn(send(broken, offline(0)))).toStrictEqual([
+      ["second", "card-offline"],
+    ]);
+
+    expect(
+      lossesIn(send(taken, submit("urgent", [1, 1], { priority: 3 })))
+    ).toStrictEqual([["second", "taken"]]);
+
+    expect(isReserved(broken, "first")).toBe(true);
+    expect(isReserved(taken, "first")).toBe(true);
+  });
+
+  it("count when a later job could hold up the first in line", () => {
+    const play = begin(8);
+    send(play, submit("fixed", [4, 4], { priority: 2 }));
+    send(play, submit("render", [2, 2], pausable));
+    send(play, submit("first", [5, 5], { priority: 1 }));
+    send(play, submit("helper", [1, 2], { priority: 1 }));
+    send(play, submit("model", [2, 2], { priority: 1 }));
+
+    expect(isReserved(play, "first")).toBe(false);
+    expect(isReserved(play, "model")).toBe(true);
+
+    expect(refusalOf(send(play, resize("helper", 2, 2)))).toBe(
+      "WouldHoldUpAnother"
+    );
+
+    const events = send(play, submit("late", [1, 1], { priority: 1 }));
+
+    expect(isRefusal(events) ? [] : events).toHaveLength(1);
   });
 
   it("the rest go free when the job asks for less", () => {
@@ -203,7 +367,7 @@ describe("cards kept for the job somebody was paused for", () => {
     expect(cardsOf(play, "extra")).toBe(0);
 
     send(play, resize("model", 1, 1));
-    expect(reservedBy(play, "model")).toBe(1);
+    expect(isReserved(play, "model")).toBe(true);
     expect(cardsOf(play, "extra")).toBe(2);
   });
 
@@ -217,7 +381,7 @@ describe("cards kept for the job somebody was paused for", () => {
     letGo(play);
     send(play, setTenant(null, []));
 
-    expect(reservedBy(play, "model")).toBe(0);
+    expect(isReserved(play, "model")).toBe(false);
     expect(cardsOf(play, "render")).toBe(1);
   });
 });
@@ -232,6 +396,19 @@ describe("who is paused", () => {
 
     expect(cardsOf(play, "big")).toBe(7);
     expect(cardsOf(play, "small")).toBe(0);
+  });
+
+  it("one job of two cards, not two of one card", () => {
+    const play = playAll(4, [
+      submit("old", [1, 1], pausable),
+      submit("two", [2, 2], pausable),
+      submit("new", [1, 1], pausable),
+      submit("model", [2, 2], { priority: 1 }),
+    ]);
+
+    expect(
+      play.events.filter(Event.guards.JobPaused).map(({ jobId }) => jobId)
+    ).toStrictEqual(["two"]);
   });
 
   it("the least important first, then the newest", () => {
@@ -587,6 +764,27 @@ describe("the first job in line", () => {
         jobId: asJobId("first"),
       }),
     ]);
+  });
+});
+
+describe("one decision", () => {
+  it("starts every job it can, however many", () => {
+    const opensAt = 1000;
+    const play = begin(12);
+    send(
+      play,
+      setTenant(null, [{ endsAt: 5000, priority: null, startsAt: opensAt }])
+    );
+
+    for (let index = 0; index < 12; index += 1) {
+      send(play, submit(`job-${index}`, [1, 1]));
+    }
+
+    const events = send(play, tick, opensAt);
+
+    expect(
+      isRefusal(events) ? [] : events.filter(Event.guards.JobStarted)
+    ).toHaveLength(12);
   });
 });
 

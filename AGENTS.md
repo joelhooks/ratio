@@ -28,19 +28,24 @@ Never write a hostname, a machine name, an account, a secret name, a real person
 - **`src/limits.ts`**, **`meter.ts`**: quotas, time windows and card-seconds
 - **`src/next-tick.ts`**: when to send the next `Tick`
 - **`try/`**: the simulator behind `pnpm try`. It may use Node. `src/` may not
-- **`test/support/`**: the separate model that judges the rules. `history.ts` makes any history, `busy.ts` makes full cards and jobs that can be paused
+- **`test/support/`**: the separate model that judges the rules. `history.ts` makes any history. `busy.ts` makes full cards and jobs that can be paused, and histories with five priorities. `decision.ts` runs one command and fails if the planner still has something to do afterwards
 
 All paths are under `packages/rules/`.
 
 ## Reserved cards
 
-When a job is paused for a waiting one, the waiting job gets `reserved`: a number of cards, not particular ones. Only a `CardsReserved` event changes it, apart from the job starting, pausing or ending.
+When a job is paused for a waiting one, the waiting job's `reserved` flag goes up: its whole minimum is kept for it. It's yes or no, and it names no particular cards.
 
-- The number is the job's whole minimum or 0. A round never leaves part of a minimum reserved.
+- `CardsReserved` starts it. `ReservationLost` ends it and says why: `card-offline`, `not-allowed`, `out-of-reach` or `taken`. The job starting or ending also ends it, with no extra event.
+- A resize keeps the flag, and it then means the new minimum. If that can't be reached, the job loses it.
 - The planner takes reserved cards out of the budget before anyone borrows.
-- A more important waiting job takes from the end of the line first.
-- The event's `reason` says why the number changed: `kept`, `taken`, `resized`, `card-offline`, `out-of-reach` or `not-allowed`.
+- A more important newcomer is paid with cards borrowed below its own priority first. Only what's still missing comes from kept cards.
+- If a job loses its cards and gets them back in the same decision, `settle` writes neither event.
 - `decide` works out every total, place and turn and writes it in the event. `evolve` only copies.
+
+## The next time the planner has to change
+
+`plan.ts` picks cards job by job, and later rounds correct earlier ones. Most mistakes so far came from the state between two rounds. Before adding another special case, try splitting it: first work out how many cards each job should have, from the highest priority down, then pick the cards and write the events once.
 
 ## Before anything real uses this
 

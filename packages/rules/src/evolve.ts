@@ -105,6 +105,13 @@ const release = (
       };
 };
 
+const setReserved = (state: State, jobId: JobId, reserved: boolean): State =>
+  changeJob(state, jobId, (job) =>
+    PhaseSchema.guards.Waiting(job.phase)
+      ? { ...job, phase: { ...job.phase, reserved } }
+      : job
+  );
+
 const setTenant = (
   state: State,
   { meter, quota, tenantId, windows }: EventOf<"TenantSet">
@@ -146,12 +153,7 @@ const apply = (state: State, event: RatioEvent): State =>
       dropIfGone(release(state, released), released.jobId),
     CardWentOffline: ({ cardId }) =>
       changeCard(state, cardId, (card) => ({ ...card, online: false })),
-    CardsReserved: ({ count, jobId }) =>
-      changeJob(state, jobId, (job) =>
-        PhaseSchema.guards.Waiting(job.phase)
-          ? { ...job, phase: { ...job.phase, reserved: count } }
-          : job
-      ),
+    CardsReserved: ({ jobId }) => setReserved(state, jobId, true),
     JobEnded: ({ jobId, reason }) =>
       dropIfGone(
         changeJob(state, jobId, (job) => ({
@@ -165,7 +167,7 @@ const apply = (state: State, event: RatioEvent): State =>
         ...job,
         phase: PhaseSchema.cases.Waiting.make({
           pausedBy: reason,
-          reserved: 0,
+          reserved: false,
           turn,
         }),
       })),
@@ -188,7 +190,7 @@ const apply = (state: State, event: RatioEvent): State =>
           ...job,
           phase: PhaseSchema.cases.Waiting.make({
             pausedBy: null,
-            reserved: 0,
+            reserved: false,
             turn,
           }),
           place,
@@ -196,6 +198,7 @@ const apply = (state: State, event: RatioEvent): State =>
       ],
       turn: turn + 1,
     }),
+    ReservationLost: ({ jobId }) => setReserved(state, jobId, false),
     TenantSet: (set) => setTenant(state, set),
   });
 

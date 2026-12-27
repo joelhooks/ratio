@@ -19,7 +19,7 @@ export interface LedgerJob {
   begun: number;
   readonly id: string;
   readonly place: number;
-  reserved: number;
+  reserved: boolean;
   since: number;
   spec: JobSpec;
   status: "leaving" | "running" | "waiting";
@@ -59,16 +59,19 @@ export const emptyLedger = (): Ledger => ({
   wrongs: [],
 });
 
+export const reservedFor = ({ reserved, spec }: LedgerJob) =>
+  reserved ? spec.minimum : 0;
+
 const statusOf = PhaseSchema.match({
   Leaving: () => ({
     begun: 0,
-    reserved: 0,
+    reserved: false,
     since: 0,
     status: "leaving" as const,
   }),
   Running: ({ since, turn }) => ({
     begun: turn,
-    reserved: 0,
+    reserved: false,
     since,
     status: "running" as const,
   }),
@@ -147,7 +150,7 @@ const move = (
 
   job.status = status;
   job.begun = ledger.step;
-  job.reserved = 0;
+  job.reserved = false;
   job.since = at;
 };
 
@@ -167,7 +170,7 @@ const checkReserved = (ledger: Ledger, taker: string) => {
   let reserved = 0;
 
   for (const job of ledger.jobs.values()) {
-    reserved += job.reserved;
+    reserved += reservedFor(job);
   }
 
   if (free < reserved) {
@@ -255,19 +258,16 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
         card.online = false;
       }
     },
-    CardsReserved: ({ count, jobId, reason }) => {
+    CardsReserved: ({ jobId }) => {
       const job = ledger.jobs.get(jobId);
 
-      if (
-        job?.status !== "waiting" ||
-        count > job.reserved !== (reason === "kept")
-      ) {
-        ledger.wrongs.push(`${count} cards were wrongly kept for ${jobId}`);
+      if (job?.status !== "waiting" || job.reserved) {
+        ledger.wrongs.push(`cards were wrongly kept for ${jobId}`);
+
+        return;
       }
 
-      if (job !== undefined) {
-        job.reserved = count;
-      }
+      job.reserved = true;
     },
     JobEnded: ({ at, jobId }) => {
       move(ledger, jobId, "leaving", at);
@@ -320,11 +320,22 @@ export const record = (ledger: Ledger, event: RatioEvent) => {
         begun: ledger.step,
         id: job.id,
         place: ledger.step,
-        reserved: 0,
+        reserved: false,
         since: at,
         spec: job,
         status: "waiting",
       });
+    },
+    ReservationLost: ({ jobId }) => {
+      const job = ledger.jobs.get(jobId);
+
+      if (job?.reserved !== true) {
+        ledger.wrongs.push(`${jobId} lost cards that weren't kept for it`);
+
+        return;
+      }
+
+      job.reserved = false;
     },
     TenantSet: ({ at, quota, tenantId, windows }) => {
       const before = ledger.tenants.get(tenantId);

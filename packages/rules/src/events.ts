@@ -10,7 +10,7 @@ import {
   PauseReasonSchema,
   PositiveCount,
   QuotaSchema,
-  ReserveReasonSchema,
+  LostReasonSchema,
   TenantIdSchema,
   Timestamp,
   WindowSchema,
@@ -47,12 +47,7 @@ export const Event = Schema.TaggedUnion({
     jobId: JobIdSchema,
   },
   CardWentOffline: { at: Timestamp, cardId: CardIdSchema },
-  CardsReserved: {
-    at: Timestamp,
-    count: Count,
-    jobId: JobIdSchema,
-    reason: ReserveReasonSchema,
-  },
+  CardsReserved: { at: Timestamp, jobId: JobIdSchema },
   JobEnded: { at: Timestamp, jobId: JobIdSchema, reason: EndReasonSchema },
   JobPaused: {
     at: Timestamp,
@@ -78,6 +73,11 @@ export const Event = Schema.TaggedUnion({
     job: JobSpecSchema,
     place: Count,
     turn: Count,
+  },
+  ReservationLost: {
+    at: Timestamp,
+    jobId: JobIdSchema,
+    reason: LostReasonSchema,
   },
   TenantSet: {
     at: Timestamp,

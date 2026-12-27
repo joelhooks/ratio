@@ -176,7 +176,7 @@ export const wouldHoldUp = (
   const line = lineIn(ledger, now);
   const { job } = taker;
 
-  const first = line.find(({ reserved, spec }) => reserved < spec.minimum);
+  const first = line.find(({ reserved }) => !reserved);
 
   if (first === undefined || first === job) {
     return false;
@@ -188,9 +188,7 @@ export const wouldHoldUp = (
 
   const lost = lostToJob(ledger, first, taker, now);
 
-  const promised = line.filter(
-    ({ reserved, spec }) => reserved >= spec.minimum
-  );
+  const promised = line.filter(({ reserved }) => reserved);
 
   const lostToOthers = [
     ...runningIn(ledger).filter((other) => other.begun > first.begun),

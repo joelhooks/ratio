@@ -53,16 +53,14 @@ export const PauseReasonSchema = Schema.Literals([
 
 export type PauseReason = typeof PauseReasonSchema.Type;
 
-export const ReserveReasonSchema = Schema.Literals([
-  "kept",
-  "taken",
-  "resized",
+export const LostReasonSchema = Schema.Literals([
   "card-offline",
-  "out-of-reach",
   "not-allowed",
+  "out-of-reach",
+  "taken",
 ]);
 
-export type ReserveReason = typeof ReserveReasonSchema.Type;
+export type LostReason = typeof LostReasonSchema.Type;
 
 export const EndReasonSchema = Schema.Literals(["finished", "cancelled"]);
 
@@ -73,7 +71,7 @@ export const PhaseSchema = Schema.TaggedUnion({
   Running: { since: Timestamp, turn: Count },
   Waiting: {
     pausedBy: Schema.NullOr(PauseReasonSchema),
-    reserved: Count,
+    reserved: Schema.Boolean,
     turn: Count,
   },
 });

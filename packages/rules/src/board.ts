@@ -3,7 +3,7 @@ import { standingOf } from "./limits.ts";
 import type { Card, Job, JobId, State } from "./model.ts";
 import { PhaseSchema } from "./model.ts";
 
-interface Seat {
+export interface Seat {
   readonly held: readonly Card[];
   readonly job: Job;
   readonly keeps: readonly Card[];
@@ -17,13 +17,18 @@ export interface Runner extends Seat {
 }
 
 export interface Waiter extends Seat {
-  readonly reserved: number;
+  readonly reserved: boolean;
+}
+
+interface Lapsed {
+  readonly isAllowed: boolean;
+  readonly jobId: JobId;
 }
 
 export interface Board {
   readonly free: readonly Card[];
   readonly incoming: number;
-  readonly lapsed: readonly JobId[];
+  readonly lapsed: readonly Lapsed[];
   readonly online: number;
   readonly runners: readonly Runner[];
   readonly waiters: readonly Waiter[];
@@ -40,7 +45,7 @@ export const readBoard = (state: State, now: number): Board => {
   );
 
   const online = state.cards.filter((card) => card.online).length;
-  const lapsed: JobId[] = [];
+  const lapsed: Lapsed[] = [];
   const runners: Runner[] = [];
   const waiters: Waiter[] = [];
 
@@ -78,8 +83,8 @@ export const readBoard = (state: State, now: number): Board => {
 
       if (canStart) {
         waiters.push({ ...seat, reserved, turn });
-      } else if (reserved > 0) {
-        lapsed.push(job.id);
+      } else if (reserved) {
+        lapsed.push({ isAllowed: standing.stoppedBy === null, jobId: job.id });
       }
     }
   }
@@ -122,10 +127,8 @@ const outOfReachOf = (waiter: Waiter, { borrowed, minimum, runner }: Claim) => {
   return minimum + (runner.inHold ? borrowed : 0);
 };
 
-export const isServed = ({ job, reserved }: Waiter) => reserved >= job.minimum;
-
 export const firstInLine = ({ waiters }: Board) =>
-  waiters.find((waiter) => !isServed(waiter));
+  waiters.find(({ reserved }) => !reserved);
 
 export const claimOfWaiter = ({ job, priority }: Waiter): Claim => ({
   borrowed: 0,
@@ -138,8 +141,11 @@ export const claimOfWaiter = ({ job, priority }: Waiter): Claim => ({
   },
 });
 
-export const reservedClaims = ({ waiters }: Board): readonly Claim[] =>
-  waiters.filter(isServed).map(claimOfWaiter);
+export const reservedIn = ({ waiters }: Board) =>
+  waiters.filter(({ reserved }) => reserved);
+
+export const reservedClaims = (board: Board): readonly Claim[] =>
+  reservedIn(board).map(claimOfWaiter);
 
 export const holdsUp = (
   online: number,

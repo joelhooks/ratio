@@ -1,24 +1,18 @@
-import type { Board, Claim, Runner, Waiter } from "./board.ts";
+import type { Board, Claim, Runner, Seat, Waiter } from "./board.ts";
 import {
   claimOfWaiter,
   firstInLine,
   holdsUp,
-  isServed,
   readBoard,
   reservedClaims,
+  reservedIn,
 } from "./board.ts";
 import type { RatioEvent } from "./events.ts";
 import { Event } from "./events.ts";
 import { replay } from "./evolve.ts";
 import type { IdleCard } from "./idle.ts";
 import { Idle } from "./idle.ts";
-import type {
-  Card,
-  JobId,
-  PauseReason,
-  ReserveReason,
-  State,
-} from "./model.ts";
+import type { Card, JobId, LostReason, PauseReason, State } from "./model.ts";
 import type { Share } from "./sharing.ts";
 import { shareOut } from "./sharing.ts";
 
@@ -26,53 +20,67 @@ interface RunnerShare extends Share {
   readonly runner: Runner;
 }
 
-const minimums = (runners: readonly Runner[]) =>
-  runners.reduce((total, { job }) => total + job.minimum, 0);
+const minimums = (seats: readonly Seat[]) =>
+  seats.reduce((total, { job }) => total + job.minimum, 0);
 
-const fewestCards = (
-  newest: readonly Runner[],
+const fewestCards = <S extends Seat>(
+  newest: readonly S[],
   short: number
-): readonly Runner[] => {
-  const reachable = [new Set([0])];
+): readonly S[] => {
+  const fewestJobs = [new Map([[0, 0]])];
 
   for (const { job } of newest.toReversed()) {
-    const before = reachable.at(-1) ?? new Set<number>();
-    const more = [...before].map((cards) => cards + job.minimum);
+    const before = fewestJobs.at(-1) ?? new Map<number, number>();
+    const after = new Map(before);
 
-    reachable.push(new Set([...before, ...more]));
+    for (const [cards, jobs] of before) {
+      const more = cards + job.minimum;
+
+      after.set(
+        more,
+        Math.min(after.get(more) ?? Number.POSITIVE_INFINITY, jobs + 1)
+      );
+    }
+
+    fewestJobs.push(after);
   }
 
-  let left = Math.min(
-    ...[...(reachable.at(-1) ?? [])].filter((cards) => cards >= short)
+  const reachable = fewestJobs.at(-1) ?? new Map<number, number>();
+
+  let cards = Math.min(
+    ...[...reachable.keys()].filter((total) => total >= short)
   );
 
-  return newest.filter(({ job }, index) => {
-    const older = reachable[newest.length - 1 - index];
-    const isPicked = older?.has(left - job.minimum) === true;
+  let jobs = reachable.get(cards) ?? 0;
 
-    left -= isPicked ? job.minimum : 0;
+  return newest.filter(({ job }, index) => {
+    const older = fewestJobs[newest.length - 1 - index];
+    const isPicked = older?.get(cards - job.minimum) === jobs - 1;
+
+    cards -= isPicked ? job.minimum : 0;
+    jobs -= isPicked ? 1 : 0;
 
     return isPicked;
   });
 };
 
-const leastToPause = (
-  runners: readonly Runner[],
+const leastToTake = <S extends Seat>(
+  seats: readonly S[],
   short: number
-): readonly Runner[] => {
+): readonly S[] => {
   const highestFirst = [
-    ...new Set(runners.map(({ priority }) => priority)),
+    ...new Set(seats.map(({ priority }) => priority)),
   ].toSorted((left, right) => right - left);
 
-  const picked: Runner[] = [];
+  const picked: S[] = [];
   let left = short;
 
   for (const level of highestFirst) {
-    const newest = runners
+    const newest = seats
       .filter(({ priority }) => priority === level)
       .toSorted((one, other) => other.job.place - one.job.place);
 
-    const lower = minimums(runners.filter(({ priority }) => priority < level));
+    const lower = minimums(seats.filter(({ priority }) => priority < level));
 
     if (lower + minimums(newest) >= left) {
       const chosen = fewestCards(newest, Math.max(0, left - lower));
@@ -157,30 +165,26 @@ const claimOf = ({ borrowed, runner }: RunnerShare): Claim => ({
 const owes = ({ borrowed, runner }: RunnerShare) =>
   borrowed + runner.job.minimum - runner.keeps.length;
 
-const reserve = (
-  jobId: JobId,
-  count: number,
-  reason: ReserveReason,
-  at: number
-) => Event.cases.CardsReserved.make({ at, count, jobId, reason });
+const pausableBelow = ({ runners }: Board, { priority }: Waiter) =>
+  runners.filter((runner) => runner.job.pausable && runner.priority < priority);
 
-const reservedIn = (waiters: readonly Waiter[]) =>
-  waiters.reduce((total, { reserved }) => total + reserved, 0);
+const pauseFor = (
+  { job }: Waiter,
+  victims: readonly Runner[],
+  { at, turn }: { readonly at: number; readonly turn: number }
+) =>
+  pauseAll(
+    victims.map((runner) => ({
+      reason: "higher-priority",
+      runner,
+      wantedBy: job.id,
+    })),
+    turn,
+    at
+  );
 
-const cutFrom = (
-  waiters: readonly Waiter[],
-  { cards, reason }: { readonly cards: number; readonly reason: ReserveReason },
-  at: number
-): readonly RatioEvent[] => {
-  let left = cards;
-
-  return waiters.toReversed().flatMap(({ job, reserved }) => {
-    const cut = Math.min(left, reserved);
-    left -= cut;
-
-    return cut === 0 ? [] : [reserve(job.id, reserved - cut, reason, at)];
-  });
-};
+const lose = (jobId: JobId, reason: LostReason, at: number) =>
+  Event.cases.ReservationLost.make({ at, jobId, reason });
 
 const lentAbove = (runners: readonly Runner[], { priority }: Waiter) =>
   runners
@@ -195,30 +199,53 @@ const lentAbove = (runners: readonly Runner[], { priority }: Waiter) =>
       0
     );
 
-const trimReserved = (board: Board, at: number): readonly RatioEvent[] => {
-  const { lapsed, online, runners, waiters } = board;
+const shortBy = (board: Board, reserved: readonly Waiter[]) => {
+  const room = board.online - minimums(board.runners);
 
-  const loose = [
-    ...lapsed.map((jobId) => reserve(jobId, 0, "not-allowed", at)),
-    ...waiters
-      .filter(({ job, reserved }) => reserved > job.minimum)
-      .map(({ job }) => reserve(job.id, job.minimum, "resized", at)),
-  ];
+  return Math.max(
+    0,
+    ...reserved.map(
+      (waiter, index) =>
+        lentAbove(board.runners, waiter) +
+        minimums(reserved.slice(index)) -
+        room
+    )
+  );
+};
 
-  const last = waiters.findLast(({ reserved }) => reserved > 0);
+export type ShortReason = Extract<LostReason, "card-offline" | "out-of-reach">;
 
-  if (loose.length > 0 || last === undefined) {
-    return loose;
+const checkReserved = (
+  board: Board,
+  {
+    at,
+    shortReason,
+    turn,
+  }: {
+    readonly at: number;
+    readonly shortReason: ShortReason;
+    readonly turn: number;
+  }
+): readonly RatioEvent[] => {
+  if (board.lapsed.length > 0) {
+    return board.lapsed.map(({ isAllowed, jobId }) =>
+      lose(jobId, isAllowed ? shortReason : "not-allowed", at)
+    );
   }
 
-  const over =
-    minimums(runners) + lentAbove(runners, last) + reservedIn(waiters) - online;
+  const reserved = reservedIn(board);
+  const last = reserved.at(-1);
+  const short = shortBy(board, reserved);
 
-  return cutFrom(
-    [last],
-    { cards: Math.max(0, over), reason: "card-offline" },
-    at
-  );
+  if (last === undefined || short === 0) {
+    return [];
+  }
+
+  const victims = leastToTake(pausableBelow(board, last), short);
+
+  return victims.length > 0
+    ? pauseFor(last, victims, { at, turn })
+    : [lose(last.job.id, shortReason, at)];
 };
 
 class Round {
@@ -235,7 +262,7 @@ class Round {
   #incoming: number;
   #keptForFirst = false;
   #notYetServed: number;
-  #tookReserved = false;
+  #swaps = false;
   readonly #shares: readonly RunnerShare[];
   readonly #wants: JobId[] = [];
 
@@ -249,16 +276,16 @@ class Round {
     this.#incoming = board.incoming;
     this.#shares = board.runners.map(shareOf);
 
-    this.#budget =
-      board.online - minimums(board.runners) - reservedIn(board.waiters);
+    const reserved = reservedIn(board);
 
-    this.#notYetServed = reservedIn(board.waiters);
+    this.#notYetServed = minimums(reserved);
+    this.#budget = board.online - minimums(board.runners) - this.#notYetServed;
 
     let free = this.#free.length;
 
-    for (const { job, reserved } of board.waiters) {
-      this.#ask(job.id, reserved - free);
-      free = Math.max(0, free - reserved);
+    for (const { job } of reserved) {
+      this.#ask(job.id, job.minimum - free);
+      free = Math.max(0, free - job.minimum);
     }
   }
 
@@ -298,11 +325,19 @@ class Round {
   }
 
   #repay({ priority }: Waiter): readonly RatioEvent[] {
-    if (!this.#tookReserved) {
+    if (!this.#swaps) {
       return [];
     }
 
-    this.#lend(priority);
+    const levels = new Set(
+      this.#board.runners.map((runner) => runner.priority)
+    );
+
+    for (const level of [...levels].toSorted((a, b) => b - a)) {
+      if (level <= priority) {
+        this.#lend(level);
+      }
+    }
 
     return this.#events.filter(Event.guards.CardRecalled);
   }
@@ -320,73 +355,55 @@ class Round {
   }
 
   #admit(waiter: Waiter): readonly RatioEvent[] {
-    this.#notYetServed -= waiter.reserved;
-    this.#tookReserved = false;
+    this.#swaps = false;
 
-    if (isServed(waiter)) {
+    if (waiter.reserved) {
+      this.#notYetServed -= waiter.job.minimum;
+
       return this.#take(waiter);
     }
 
     const { id, minimum } = waiter.job;
 
-    const lower = this.#board.waiters.filter(
+    const lower = reservedIn(this.#board).filter(
       ({ priority }) => priority < waiter.priority
     );
 
-    const own =
-      waiter.reserved + this.#budget - this.#keptByHolds(waiter.priority);
-
-    const room = own + reservedIn(lower);
-
+    const own = this.#budget - this.#keptByHolds(waiter.priority);
+    const room = own + minimums(lower);
     const fitsNow = minimum <= room && minimum <= this.#free.length;
     const jumps = this.#jumps(waiter);
 
     const victims =
-      jumps || minimum <= room ? [] : this.#victims(waiter, minimum - room);
+      jumps || minimum <= room
+        ? []
+        : leastToTake(pausableBelow(this.#board, waiter), minimum - room);
 
     if (jumps || (minimum > room && victims.length === 0)) {
       this.#keptForFirst ||= jumps && fitsNow;
 
-      return waiter.reserved > 0
-        ? [reserve(id, 0, "out-of-reach", this.#now)]
-        : [];
+      return [];
     }
 
     if (this.#collecting && !fitsNow) {
       return [];
     }
 
-    const fromLower = Math.min(minimum - own, reservedIn(lower));
+    if (minimum > own) {
+      const at = this.#now;
+      const short = Math.max(0, minimum - own - minimums(victims));
 
-    if (fromLower > 0) {
       return [
-        ...cutFrom(lower, { cards: fromLower, reason: "taken" }, this.#now),
-        reserve(id, waiter.reserved + fromLower, "kept", this.#now),
-      ];
-    }
-
-    if (victims.length > 0) {
-      return [
-        ...pauseAll(
-          victims.map((runner) => ({
-            reason: "higher-priority",
-            runner,
-            wantedBy: id,
-          })),
-          this.#turn,
-          this.#now
+        ...leastToTake(lower, short).map(({ job }) =>
+          lose(job.id, "taken", at)
         ),
-        reserve(id, minimum, "kept", this.#now),
+        ...pauseFor(waiter, victims, { at, turn: this.#turn }),
+        Event.cases.CardsReserved.make({ at, jobId: id }),
       ];
-    }
-
-    if (waiter.reserved > 0) {
-      return [reserve(id, minimum, "kept", this.#now)];
     }
 
     this.#budget -= minimum;
     this.#ask(id, minimum - this.#spareFree());
-    this.#tookReserved = fitsNow && minimum > this.#spareFree();
 
     return fitsNow ? this.#take(waiter) : this.#collect(waiter);
   }
@@ -452,21 +469,14 @@ class Round {
   }
 
   #take(waiter: Waiter): readonly RatioEvent[] {
+    this.#swaps = waiter.job.minimum > this.#spareFree();
+
     const cards = this.#takeFree(waiter.job.minimum);
 
     this.#collecting ||= cards.length < waiter.job.minimum;
     this.#idle.push(...this.#explain(waiter, cards));
 
     return this.#start(waiter, cards);
-  }
-
-  #victims(waiter: Waiter, short: number) {
-    return leastToPause(
-      this.#board.runners.filter(
-        ({ job, priority }) => job.pausable && priority < waiter.priority
-      ),
-      short
-    );
   }
 
   #collect(waiter: Waiter): readonly RatioEvent[] {
@@ -530,14 +540,42 @@ class Round {
     }
   }
 
+  #takerFrom(runner: Runner) {
+    const { runners, waiters } = this.#board;
+
+    const outranks = ({ priority }: Seat) =>
+      priority > runner.priority ||
+      (priority === runner.priority && !runner.inHold);
+
+    const claimants = [...waiters, ...runners].filter(outranks);
+    const inLine = waiters.filter(outranks);
+    const first = inLine.find(({ reserved }) => reserved) ?? inLine.at(0);
+    const mayTake = (id: JobId) => claimants.some(({ job }) => job.id === id);
+    const index = this.#wants.findIndex(mayTake);
+    const [wanted] = this.#wants.splice(Math.max(0, index), 1);
+
+    return index === -1 && wanted !== undefined
+      ? (first?.job.id ?? wanted)
+      : (wanted ?? null);
+  }
+
   #takeBack(runner: Runner, extra: number) {
     const newest = runner.keeps
       .toSorted(newestFirst)
       .slice(0, Math.max(0, extra));
 
+    const surplus = runner.keeps.length - runner.job.maximum;
+
     this.#events.push(
-      ...newest.map((card) =>
-        recall(runner, card, this.#wants.shift() ?? null, this.#now)
+      ...newest.map((card, index) =>
+        recall(
+          runner,
+          card,
+          index < surplus
+            ? (this.#wants.shift() ?? null)
+            : this.#takerFrom(runner),
+          this.#now
+        )
       )
     );
   }
@@ -568,7 +606,11 @@ const ownStops = (board: Board): readonly Stop[] =>
     return reason === null ? [] : [{ reason, runner, wantedBy: null }];
   });
 
-export const plan = (state: State, now: number): readonly RatioEvent[] => {
+export const plan = (
+  state: State,
+  now: number,
+  shortReason: ShortReason = "out-of-reach"
+): readonly RatioEvent[] => {
   const board = readBoard(state, now);
   const stops = ownStops(board);
 
@@ -576,21 +618,53 @@ export const plan = (state: State, now: number): readonly RatioEvent[] => {
     return pauseAll(stops, state.turn, now);
   }
 
-  const trims = trimReserved(board, now);
+  const { turn } = state;
+  const changes = checkReserved(board, { at: now, shortReason, turn });
 
-  return trims.length > 0 ? trims : new Round(board, state.turn, now).run();
+  return changes.length > 0 ? changes : new Round(board, turn, now).run();
 };
 
 export const mostRounds = ({ cards, jobs }: State) =>
   4 * (jobs.length + cards.length) + 8;
 
-export const settle = (state: State, now: number): readonly RatioEvent[] => {
+const withoutMadeGood = (events: readonly RatioEvent[]) => {
+  const dropped = new Set<RatioEvent>();
+
+  for (const [index, lost] of events.entries()) {
+    if (Event.guards.ReservationLost(lost)) {
+      const madeGood = events
+        .slice(index)
+        .find(
+          (event) =>
+            (Event.guards.CardsReserved(event) ||
+              Event.guards.JobStarted(event)) &&
+            event.jobId === lost.jobId
+        );
+
+      if (madeGood !== undefined) {
+        dropped.add(lost);
+      }
+
+      if (madeGood !== undefined && Event.guards.CardsReserved(madeGood)) {
+        dropped.add(madeGood);
+      }
+    }
+  }
+
+  return events.filter((event) => !dropped.has(event));
+};
+
+export const settle = (
+  state: State,
+  now: number,
+  shortReason: ShortReason
+): readonly RatioEvent[] => {
   const limit = mostRounds(state);
   const events: RatioEvent[] = [];
   let current = state;
 
   for (let round = 0; round < limit; round += 1) {
-    const next = plan(current, now);
+    const next = plan(current, now, shortReason);
 
     if (next.length === 0) {
       break;
@@ -600,7 +674,7 @@ export const settle = (state: State, now: number): readonly RatioEvent[] => {
     current = replay(current, next);
   }
 
-  return events;
+  return withoutMadeGood(events);
 };
 
 export const explainIdle = (state: State, now: number) => {

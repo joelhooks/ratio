@@ -2,7 +2,6 @@ import { describe, expect, it } from "@effect/vitest";
 import { Option, Schema } from "effect";
 
 import { Command } from "../src/commands.ts";
-import { decide } from "../src/decide.ts";
 import { replay } from "../src/evolve.ts";
 import { Idle } from "../src/idle.ts";
 import { cardMs } from "../src/meter.ts";
@@ -10,6 +9,7 @@ import { initialState, StateSchema } from "../src/model.ts";
 import { nextTick } from "../src/next-tick.ts";
 import { explainIdle } from "../src/plan.ts";
 import { isRefusal } from "../src/refusals.ts";
+import { decideFully } from "./support/decision.ts";
 import { usedIn } from "./support/facts.ts";
 import type { Play, Step } from "./support/history.ts";
 import {
@@ -36,6 +36,7 @@ import {
   quotaKept,
   restsWell,
   sizes,
+  truthfulLosses,
 } from "./support/judge.ts";
 
 const tick = Command.cases.Tick.make({});
@@ -107,6 +108,7 @@ describe("any history of commands, late, repeated or out of order", () => {
         holdsIn(play, littleTaken);
         holdsIn(play, cheapestPaused);
         holdsIn(play, neverFlaps);
+        holdsIn(play, truthfulLosses);
       }
     },
     check
@@ -140,7 +142,7 @@ describe("any history of commands, late, repeated or out of order", () => {
 
       for (let stop = 0; stop < 6; stop += 1) {
         expect(letGo(play)).toBe(true);
-        expect(decide(play.state, tick, play.now)).toStrictEqual([]);
+        expect(decideFully(play.state, tick, play.now)).toStrictEqual([]);
         expect(restsWell(play.ledger, play.now)).toStrictEqual([]);
 
         const { kept, settling, unused } = accountForIdle(
@@ -177,7 +179,7 @@ describe("any history of commands, late, repeated or out of order", () => {
       const due = Option.getOrElse(nextTick(state, now), () => now + 100_000);
       const between = now + Math.floor((due - 1 - now) * part);
 
-      expect(decide(state, tick, between)).toStrictEqual([]);
+      expect(decideFully(state, tick, between)).toStrictEqual([]);
     },
     check
   );
@@ -207,7 +209,7 @@ describe("any history of commands, late, repeated or out of order", () => {
 
       for (let ask = 0; ask < 4; ask += 1) {
         const now = Math.max(play.now, play.state.clock) + late;
-        const answer = decide(play.state, tick, now);
+        const answer = decideFully(play.state, tick, now);
         const due = Option.getOrNull(nextTick(play.state, now));
 
         expect(due === now).toBe(!isRefusal(answer) && answer.length > 0);

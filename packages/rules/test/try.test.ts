@@ -5,6 +5,7 @@ import { Arbitrary, Effect, Option, Schema } from "effect";
 import { Event } from "../src/events.ts";
 import { cardMs } from "../src/meter.ts";
 import { asTenantId } from "../src/model.ts";
+import { plan } from "../src/plan.ts";
 import { withCrowd } from "../try/crowd.ts";
 import { loadScenario } from "../try/load.ts";
 import type { Moment } from "../try/simulate.ts";
@@ -29,8 +30,15 @@ const startsOf = (moments: readonly Moment[], jobId: string) =>
       : []
   );
 
+const unfinished = (moments: readonly Moment[]) =>
+  moments.filter(({ at, state }) => plan(state, at).length > 0);
+
 const playOf = Effect.fnUntraced(function* playOf(name: string) {
-  return simulate(yield* loadScenario(name));
+  const moments = simulate(yield* loadScenario(name));
+
+  expect(unfinished(moments)).toStrictEqual([]);
+
+  return moments;
 }, Effect.provide(NodeServices.layer));
 
 describe("the scenarios to try", () => {
@@ -80,10 +88,12 @@ describe("the scenarios to try", () => {
     { seed: Arbitrary.schema(Schema.Int) },
     ({ seed }) =>
       Effect.gen(function* crowd() {
-        const plan = yield* loadScenario("crowd");
-        const dealt = yield* withCrowd(plan, Option.some(seed));
-        const last = simulate(dealt).at(-1);
+        const empty = yield* loadScenario("crowd");
+        const dealt = yield* withCrowd(empty, Option.some(seed));
+        const moments = simulate(dealt);
+        const last = moments.at(-1);
 
+        expect(unfinished(moments)).toStrictEqual([]);
         expect(last?.state.ended).toHaveLength(40);
         expect(last?.state.jobs).toStrictEqual([]);
       }).pipe(Effect.provide(NodeServices.layer)),
