@@ -358,6 +358,20 @@ describe("cards kept for the job somebody was paused for", () => {
     ).toStrictEqual(["third"]);
   });
 
+  it("aren't written as lost if the job has them again when the decision ends", () => {
+    const play = begin(4);
+    send(play, submit("old", [1, 1], pausable));
+    send(play, submit("new", [1, 1], pausable));
+    send(play, submit("model", [3, 3], { ...pausable, priority: 1 }));
+    expect(isReserved(play, "model")).toBe(true);
+
+    const events = send(play, submit("urgent", [1, 1], { priority: 2 }));
+
+    expect(lossesIn(events)).toStrictEqual([]);
+    expect(isReserved(play, "model")).toBe(true);
+    expect(cardsOf(play, "urgent")).toBe(1);
+  });
+
   it("the last in line loses them first", () => {
     const start = () => {
       const play = begin(4);
