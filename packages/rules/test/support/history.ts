@@ -235,6 +235,8 @@ const commandFor = (
 const tick = Command.cases.Tick.make({});
 
 export const tickUntil = (play: Play, until: number) => {
+  let last = Number.NEGATIVE_INFINITY;
+
   for (;;) {
     const due = Option.getOrElse(
       nextTick(play.state, play.now),
@@ -245,7 +247,12 @@ export const tickUntil = (play: Play, until: number) => {
       return;
     }
 
+    if (due <= last) {
+      throw new Error(`nextTick said ${due} again after a tick at ${last}`);
+    }
+
     send(play, tick, due);
+    last = due;
   }
 };
 

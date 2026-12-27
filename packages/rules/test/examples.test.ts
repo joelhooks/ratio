@@ -404,6 +404,21 @@ describe("a tenant's limits", () => {
   });
 });
 
+const cardsOfLater = (holdMs: number) => {
+  const play = begin(4);
+  send(play, submit("base", [2, 2]));
+  send(play, submit("first", [3, 3]));
+  send(play, submit("later", [1, 2], { holdMs }));
+
+  const held = cardsOf(play, "later");
+
+  send(play, finish("base"));
+  letGo(play);
+  expect(cardsOf(play, "first")).toBe(3);
+
+  return held;
+};
+
 describe("the first job in line", () => {
   it("isn't held up by a job that raises its minimum", () => {
     const play = begin(4);
@@ -418,13 +433,7 @@ describe("the first job in line", () => {
   });
 
   it("isn't held up by what a later job borrows inside its hold", () => {
-    const play = begin(4);
-    send(play, submit("base", [1, 1]));
-    send(play, submit("first", [3, 3], { settleMs: 5 }));
-    expect(cardsOf(play, "first")).toBe(0);
-
-    send(play, submit("later", [1, 3], { holdMs: 1000 }));
-    send(play, tick, 5);
-    expect(cardsOf(play, "first")).toBe(3);
+    expect(cardsOfLater(0)).toBe(2);
+    expect(cardsOfLater(1000)).toBe(1);
   });
 });
