@@ -330,6 +330,30 @@ describe("cards kept for the job somebody was paused for", () => {
     expect(cardsOf(play, "old")).toBe(1);
   });
 
+  it("a borrowed card is asked back for a job with a right to it", () => {
+    const top = { ...pausable, priority: 4 };
+    const play = begin(8);
+    send(play, submit("render", [2, 3], { ...pausable, priority: 1 }));
+    send(play, submit("batch", [1, 3], top));
+    send(play, submit("old", [1, 2], pausable));
+    send(play, offline(7));
+    send(play, submit("second", [2, 3], top));
+    send(play, release(play, 5));
+    send(play, submit("model", [1, 2], { ...pausable, priority: 3 }));
+    send(play, release(play, 2));
+
+    const events = send(play, submit("third", [3, 4], { priority: 4 }));
+
+    expect(
+      isRefusal(events)
+        ? []
+        : events
+            .filter(Event.guards.CardRecalled)
+            .filter(({ jobId }) => jobId === "batch")
+            .map(({ wantedBy }) => wantedBy)
+    ).toStrictEqual(["third"]);
+  });
+
   it("the last in line loses them first", () => {
     const start = () => {
       const play = begin(4);
@@ -415,6 +439,19 @@ describe("who is paused", () => {
 
     expect(cardsOf(play, "big")).toBe(7);
     expect(cardsOf(play, "small")).toBe(0);
+  });
+
+  it("two jobs of one card, not one of three", () => {
+    const play = playAll(5, [
+      submit("old", [1, 1], pausable),
+      submit("new", [1, 1], pausable),
+      submit("three", [3, 3], pausable),
+      submit("model", [2, 2], { priority: 1 }),
+    ]);
+
+    expect(
+      play.events.filter(Event.guards.JobPaused).map(({ jobId }) => jobId)
+    ).toStrictEqual(["new", "old"]);
   });
 
   it("one job of two cards, not two of one card", () => {
