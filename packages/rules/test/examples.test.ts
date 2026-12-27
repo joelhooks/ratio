@@ -372,6 +372,23 @@ describe("cards kept for the job somebody was paused for", () => {
     expect(cardsOf(play, "urgent")).toBe(1);
   });
 
+  it("stay kept when one pause pays for a lost card and a newcomer too", () => {
+    const play = begin(5);
+    const middle = { ...pausable, priority: 1 };
+    send(play, submit("top", [2, 2], { priority: 4 }));
+    send(play, submit("old", [2, 2], middle));
+    send(play, submit("new", [1, 1], middle));
+    send(play, submit("all", [5, 5], { priority: 4 }));
+    send(play, submit("model", [1, 1], { ...pausable, priority: 2 }));
+    send(play, submit("urgent", [1, 1], { priority: 3 }));
+    expect(isReserved(play, "model")).toBe(true);
+    expect(isReserved(play, "urgent")).toBe(false);
+
+    expect(lossesIn(send(play, offline(4)))).toStrictEqual([]);
+    expect(isReserved(play, "model")).toBe(true);
+    expect(isReserved(play, "urgent")).toBe(true);
+  });
+
   it("the last in line loses them first", () => {
     const start = () => {
       const play = begin(4);
