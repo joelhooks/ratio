@@ -40,7 +40,8 @@ When a job is paused for a waiting one, the waiting job's `reserved` flag goes u
 - A resize keeps the flag, and it then means the new minimum. If that can't be reached, the job loses it.
 - The planner takes reserved cards out of the budget before anyone borrows.
 - A more important newcomer is paid with cards borrowed below its own priority first. Only what's still missing comes from kept cards.
-- If a job loses its cards and gets them back in the same decision, `settle` writes neither event.
+- A decision writes only the net change. If a job loses its cards and gets them back, or the other way round, `settle` writes neither event.
+- When a card breaks, more important waiting jobs go first. Only then is somebody paused to make up the difference.
 - `decide` works out every total, place and turn and writes it in the event. `evolve` only copies.
 
 ## The next time the planner has to change
