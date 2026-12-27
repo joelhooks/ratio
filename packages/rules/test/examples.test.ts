@@ -4,6 +4,7 @@ import { Option } from "effect";
 import type { RatioCommand } from "../src/commands.ts";
 import { Command } from "../src/commands.ts";
 import { Event } from "../src/events.ts";
+import { Idle } from "../src/idle.ts";
 import type { JobSpec, Quota, Window } from "../src/model.ts";
 import { asCardId, asJobId, asTenantId, PhaseSchema } from "../src/model.ts";
 import { nextTick } from "../src/next-tick.ts";
@@ -245,6 +246,59 @@ describe("who is paused", () => {
     expect(cardsOf(play, "middle")).toBe(1);
     expect(cardsOf(play, "old")).toBe(1);
     expect(cardsOf(play, "new")).toBe(0);
+
+    expect(
+      play.events.filter(Event.guards.JobPaused).map(({ jobId }) => jobId)
+    ).toStrictEqual(["new"]);
+  });
+
+  it("a paused job keeps its place in line", () => {
+    const play = playAll(1, [
+      submit("render", [1, 1], pausable),
+      submit("later", [1, 1]),
+      submit("urgent", [1, 1], { priority: 1 }),
+      finish("urgent"),
+    ]);
+
+    expect(cardsOf(play, "render")).toBe(1);
+    expect(cardsOf(play, "later")).toBe(0);
+  });
+
+  it("a paused job waits for its old cards before it starts again", () => {
+    const play = begin(2);
+    send(play, submit("render", [1, 1], pausable));
+    send(play, submit("urgent", [2, 2], { priority: 1 }));
+    send(play, cases.Cancel.make({ jobId: asJobId("urgent") }));
+    expect(cardsOf(play, "render")).toBe(1);
+
+    letGo(play);
+    expect(cardsOf(play, "render")).toBe(1);
+    expect(play.state.cards[0]?.lease).toBe(2);
+  });
+
+  it("cards are collected for one waiting job at a time", () => {
+    const play = begin(5);
+    send(play, submit("guest", [1, 5]));
+    send(play, submit("first", [2, 2]));
+
+    const events = send(play, submit("second", [2, 2]));
+
+    expect(
+      isRefusal(events) ? [] : events.map(({ _tag }) => _tag)
+    ).toStrictEqual(["JobSubmitted"]);
+
+    letGo(play);
+    expect(cardsOf(play, "first")).toBe(2);
+    expect(cardsOf(play, "second")).toBe(2);
+  });
+
+  it("a hold doesn't stop a more important job", () => {
+    const play = playAll(2, [
+      submit("guest", [1, 2], { holdMs: 1000 }),
+      submit("urgent", [1, 1], { priority: 1 }),
+    ]);
+
+    expect(cardsOf(play, "urgent")).toBe(1);
   });
 });
 
@@ -315,6 +369,47 @@ describe("asking when to tick", () => {
     send(play, submit("model", [1, 1], { settleMs: 10 }));
 
     expect(nextTick(play.state, 5000)).toStrictEqual(Option.none());
+  });
+
+  it("names the moment a hold ends", () => {
+    const play = begin(2);
+    send(play, submit("guest", [1, 2], { holdMs: 1000 }));
+    send(play, submit("render", [1, 1]));
+    expect(nextTick(play.state, 0)).toStrictEqual(Option.some(1000));
+
+    send(play, tick, 1000);
+    letGo(play);
+    expect(cardsOf(play, "render")).toBe(1);
+  });
+
+  it("names the moments a window opens and closes", () => {
+    const play = begin(1);
+    const windows = [{ endsAt: 500, priority: null, startsAt: 100 }];
+    send(play, setTenant(null, windows));
+    send(play, submit("render", [1, 1]));
+    expect(nextTick(play.state, 0)).toStrictEqual(Option.some(100));
+
+    send(play, tick, 100);
+    expect(cardsOf(play, "render")).toBe(1);
+    expect(nextTick(play.state, 100)).toStrictEqual(Option.some(500));
+
+    send(play, tick, 500);
+    letGo(play);
+    expect(cardsOf(play, "render")).toBe(0);
+  });
+
+  it("counts cards on their way back towards the quota", () => {
+    const play = begin(2);
+    send(play, setTenant(quota));
+    send(play, submit("render", [1, 1], pausable));
+    send(play, submit("film", [1, 1], pausable));
+
+    send(
+      play,
+      submit("urgent", [1, 1], { priority: 1, tenantId: asTenantId("lab") })
+    );
+
+    expect(nextTick(play.state, 0)).toStrictEqual(Option.some(5000));
   });
 });
 
@@ -419,6 +514,32 @@ describe("a tenant's limits", () => {
       );
     }
   });
+
+  it("a new period starts from nothing", () => {
+    const play = spend();
+    send(play, tick, 1_000_000);
+    expect(cardsOf(play, "render")).toBe(1);
+  });
+
+  it("a job with no quota left keeps no card idle", () => {
+    const play = spend();
+    send(play, submit("other", [1, 1], { tenantId: asTenantId("lab") }));
+    expect(cardsOf(play, "other")).toBe(1);
+  });
+
+  it("only the time inside the period is charged", () => {
+    const play = begin(1);
+
+    send(play, setTenant({ cardSeconds: 100, periodMs: 10_000, startsAt: 0 }));
+
+    send(play, submit("render", [1, 1]));
+    send(play, finish("render"), 12_000);
+    send(play, release(play, 0));
+
+    expect(play.events.at(-1)).toMatchObject({
+      charge: { chargedMs: 2000, periodStart: 10_000, spentMs: 2000 },
+    });
+  });
 });
 
 const cardsOfLater = (holdMs: number) => {
@@ -452,5 +573,58 @@ describe("the first job in line", () => {
   it("isn't held up by what a later job borrows inside its hold", () => {
     expect(cardsOfLater(0)).toBe(2);
     expect(cardsOfLater(1000)).toBe(1);
+  });
+
+  it("is named beside a card that is kept for it", () => {
+    const play = begin(4);
+    send(play, submit("base", [2, 2]));
+    send(play, submit("first", [3, 3]));
+    send(play, submit("later", [1, 2], { holdMs: 1000 }));
+
+    expect(explainIdle(play.state, play.now)).toStrictEqual([
+      Idle.cases.Kept.make({
+        cardId: asCardId("card-3"),
+        jobId: asJobId("first"),
+      }),
+    ]);
+  });
+});
+
+describe("late and repeated commands", () => {
+  it("a late command doesn't turn the clock back", () => {
+    const play = begin(1);
+    send(play, tick, 5000);
+    send(play, submit("render", [1, 1]), 5000);
+    send(play, finish("render"), 1000);
+
+    expect(play.events.at(-1)?.at).toBe(5000);
+  });
+
+  it("a release from an old lease changes nothing", () => {
+    const play = begin(1);
+    send(play, submit("render", [1, 1], pausable));
+    send(play, submit("urgent", [1, 1], { priority: 1 }));
+
+    const old = release(play, 0);
+    letGo(play);
+    send(play, finish("urgent"));
+    letGo(play);
+    expect(cardsOf(play, "render")).toBe(1);
+
+    expect(refusalOf(send(play, old))).toBe("StaleRelease");
+  });
+
+  it("every turn is given out once, in order", () => {
+    const play = playAll(2, [
+      submit("one", [1, 1], pausable),
+      submit("two", [1, 1], pausable),
+      submit("urgent", [2, 2], { priority: 1 }),
+    ]);
+
+    const turns = play.events.flatMap((event) =>
+      "turn" in event ? [event.turn] : []
+    );
+
+    expect(turns).toStrictEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 });
