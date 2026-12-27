@@ -321,9 +321,13 @@ describe("cards kept for the job somebody was paused for", () => {
     send(play, submit("model", [2, 2], { ...pausable, priority: 1 }));
     expect(isReserved(play, "model")).toBe(true);
 
-    expect(lossesIn(send(play, offline(3)))).toStrictEqual([
-      ["model", "taken"],
-    ]);
+    const events = send(play, offline(3));
+
+    expect(lossesIn(events)).toStrictEqual([["model", "taken"]]);
+
+    expect(
+      isRefusal(events) ? [] : events.filter(Event.guards.JobPaused)
+    ).toStrictEqual([]);
 
     letGo(play);
     expect(cardsOf(play, "urgent")).toBe(1);
@@ -387,7 +391,7 @@ describe("cards kept for the job somebody was paused for", () => {
     send(play, submit("render", [2, 2], pausable));
     send(play, submit("first", [5, 5], { priority: 1 }));
     send(play, submit("helper", [1, 2], { priority: 1 }));
-    send(play, submit("model", [2, 2], { priority: 1 }));
+    send(play, submit("model", [2, 2], { priority: 1, settleMs: 10 }));
 
     expect(isReserved(play, "first")).toBe(false);
     expect(isReserved(play, "model")).toBe(true);
@@ -396,6 +400,7 @@ describe("cards kept for the job somebody was paused for", () => {
       "WouldHoldUpAnother"
     );
 
+    letGo(play);
     const events = send(play, submit("late", [1, 1], { priority: 1 }));
 
     expect(isRefusal(events) ? [] : events).toHaveLength(1);
@@ -826,13 +831,13 @@ describe("the first job in line", () => {
 describe("one decision", () => {
   it("starts every job it can, however many", () => {
     const opensAt = 1000;
-    const play = begin(12);
+    const play = begin(24);
     send(
       play,
       setTenant(null, [{ endsAt: 5000, priority: null, startsAt: opensAt }])
     );
 
-    for (let index = 0; index < 12; index += 1) {
+    for (let index = 0; index < 24; index += 1) {
       send(play, submit(`job-${index}`, [1, 1]));
     }
 
@@ -840,7 +845,7 @@ describe("one decision", () => {
 
     expect(
       isRefusal(events) ? [] : events.filter(Event.guards.JobStarted)
-    ).toHaveLength(12);
+    ).toHaveLength(24);
   });
 });
 
