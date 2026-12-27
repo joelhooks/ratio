@@ -109,6 +109,7 @@ export const roundsFor = ({ before, first }: Turn) => {
 
 const LayeredStep = Schema.Struct({
   extra: Schema.Literals([0, 0, 1, 1, 2]),
+  holdMs: Schema.Literals([0, 0, 0, 1000]),
   kind: Schema.Literals([
     "submit",
     "submit",
@@ -182,7 +183,7 @@ const layeredCommand = (
     ? cases.Resize.make({ jobId: job.id, maximum, minimum })
     : cases.Submit.make({
         job: {
-          holdMs: 0,
+          holdMs: step.holdMs,
           id: asJobId(`job-${play.state.turn}`),
           maximum,
           minimum: Math.min(minimum, cards),

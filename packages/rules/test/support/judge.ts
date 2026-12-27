@@ -168,33 +168,49 @@ export const holdsKept = ({ after, events, now }: Batch) => {
   });
 };
 
-const leastReachOf = ({ after, now }: Batch, job: LedgerJob) => {
-  const mine = priorityOf(after, job, now);
-  const line = lineIn(after, now);
+const freeFor = (
+  { after, now }: Batch,
+  taker: LedgerJob,
+  {
+    others,
+    paused,
+  }: { readonly others: number; readonly paused: readonly LedgerJob[] }
+) => {
+  const mine = priorityOf(after, taker, now);
+  const running = runningIn(after);
 
-  const ahead = line
-    .slice(0, line.indexOf(job))
-    .reduce((total, { spec }) => total + spec.minimum, 0);
+  const free =
+    onlineCount(after) -
+    others -
+    sumOver([...running, ...paused], ({ spec }) => spec.minimum);
 
-  const lost = sumOver(runningIn(after), (other) => {
-    const theirs = priorityOf(after, other, now);
+  const claimed = sumOver(running, (job) => {
+    const theirs = priorityOf(after, job, now);
+    const lent = keptBy(after, job.id) - job.spec.minimum;
+    const onTheirWay = cardsOf(after, job.id).length - keptBy(after, job.id);
 
     if (theirs > mine) {
-      return other.spec.maximum;
+      return Math.max(lent, job.spec.maximum - job.spec.minimum - onTheirWay);
     }
 
-    return theirs === mine && isInHold(other, now)
-      ? keptBy(after, other.id)
-      : other.spec.minimum;
+    return theirs === mine && isInHold(job, now) ? lent : 0;
   });
 
-  const reserved = sumOver(line, (other) =>
-    other === job || line.indexOf(other) < line.indexOf(job)
-      ? 0
-      : reservedFor(other)
-  );
+  return Math.min(free, Math.max(0, free - claimed));
+};
 
-  return onlineCount(after) - ahead - lost - reserved;
+const setAsideFrom = ({ after, now }: Batch, taker: LedgerJob) => {
+  const line = lineIn(after, now);
+
+  return sumOver(line, (job) => {
+    if (job === taker) {
+      return 0;
+    }
+
+    return line.indexOf(job) < line.indexOf(taker)
+      ? job.spec.minimum
+      : reservedFor(job);
+  });
 };
 
 export const littleTaken = (batch: Batch) => {
@@ -210,10 +226,25 @@ export const littleTaken = (batch: Batch) => {
       const taker = after.jobs.get(event.wantedBy);
       const victim = after.jobs.get(event.jobId);
 
+      const paused = events.flatMap((other) => {
+        const job =
+          Event.guards.JobPaused(other) && other.wantedBy === event.wantedBy
+            ? after.jobs.get(other.jobId)
+            : undefined;
+
+        return job === undefined ? [] : [job];
+      });
+
       if (
         taker !== undefined &&
         victim !== undefined &&
-        leastReachOf(batch, taker) - victim.spec.minimum >= taker.spec.minimum
+        freeFor(batch, taker, {
+          others: setAsideFrom(batch, taker),
+          paused,
+        }) +
+          sumOver(paused, ({ spec }) => spec.minimum) -
+          victim.spec.minimum >=
+          taker.spec.minimum
       ) {
         wrongs.push(`${victim.id} was paused, and ${taker.id} didn't need it`);
       }
@@ -330,19 +361,7 @@ export const cheapestPaused = (batch: Batch) => {
       .slice(0, line.indexOf(taker))
       .some(({ reserved, spec }) => !reserved && spec.settleMs > 0);
 
-    const isStillGrowing = events.some((event) => {
-      const started = Event.guards.JobStarted(event)
-        ? after.jobs.get(event.jobId)
-        : undefined;
-
-      return (
-        started !== undefined &&
-        priorityOf(after, started, now) > mine &&
-        keptBy(after, started.id) < started.spec.maximum
-      );
-    });
-
-    if (isSettlingAhead || isStillGrowing) {
+    if (isSettlingAhead) {
       return [];
     }
 
@@ -362,24 +381,17 @@ export const cheapestPaused = (batch: Batch) => {
 
     const picked = could.filter(({ status }) => status === "waiting");
 
-    const reach =
-      onlineCount(after) -
-      sumOver(runningIn(after), (job) => {
-        const theirs = priorityOf(after, job, now);
-
-        return theirs > mine || (theirs === mine && isInHold(job, now))
-          ? keptBy(after, job.id)
-          : job.spec.minimum;
-      }) -
-      sumOver(line, (job) =>
+    const free = freeFor(batch, taker, {
+      others: sumOver(line, (job) =>
         job === taker || priorityOf(after, job, now) < mine
           ? 0
           : reservedFor(job)
-      );
+      ),
+      paused: picked,
+    });
 
-    const needed =
-      sumOver(picked, ({ spec }) => spec.minimum) -
-      (reach - taker.spec.minimum);
+    const reach = free + sumOver(picked, ({ spec }) => spec.minimum);
+    const needed = taker.spec.minimum - free;
 
     const priorities = [
       ...new Set(could.map((job) => priorityOf(after, job, now))),

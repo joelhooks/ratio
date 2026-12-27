@@ -460,6 +460,20 @@ describe("who is paused", () => {
     expect(cardsOf(play, "small")).toBe(0);
   });
 
+  it("one job, when a more important one takes a loan inside its hold", () => {
+    const play = begin(5);
+    const high = { ...pausable, priority: 2 };
+    send(play, submit("old", [1, 1], pausable));
+    send(play, submit("new", [1, 1], pausable));
+    send(play, submit("held", [1, 2], { ...high, holdMs: 100 }));
+    send(play, submit("model", [1, 1], { ...high, settleMs: 7 }));
+    send(play, submit("urgent", [1, 2], { ...pausable, priority: 3 }));
+
+    expect(
+      play.events.filter(Event.guards.JobPaused).map(({ jobId }) => jobId)
+    ).toStrictEqual(["new"]);
+  });
+
   it("two jobs of one card, not one of three", () => {
     const play = playAll(5, [
       submit("old", [1, 1], pausable),

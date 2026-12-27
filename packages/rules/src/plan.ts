@@ -375,7 +375,7 @@ class Round {
       ({ priority }) => priority < waiter.priority
     );
 
-    const own = this.#budget - this.#keptByHolds(waiter.priority);
+    const own = this.#spareFor(waiter.priority);
     const room = own + minimums(lower);
     const fitsNow = minimum <= room && minimum <= this.#free.length;
     const jumps = this.#jumps(waiter);
@@ -428,6 +428,12 @@ class Round {
         waiter.job.id
       )
     );
+  }
+
+  #spareFor(priority: number) {
+    const spare = this.#budget;
+
+    return Math.min(spare, Math.max(0, spare - this.#keptByHolds(priority)));
   }
 
   #keptByHolds(priority: number) {
