@@ -406,15 +406,31 @@ export const cheapestPaused = (batch: Batch) => {
   });
 };
 
+export const pausedForSomebody = ({ after, events }: Batch) =>
+  events.filter(Event.guards.JobPaused).flatMap(({ jobId, wantedBy }) => {
+    const taker = after.jobs.get(wantedBy ?? "");
+    const isPaid = taker?.reserved === true || taker?.status === "running";
+
+    return wantedBy === null || isPaid
+      ? []
+      : [`${jobId} was paused for ${wantedBy}, which got nothing`];
+  });
+
 export const oneCollector = ({ after, before, events }: Batch) => {
+  const isStillCollecting = (id: string) => {
+    const job = after.jobs.get(id);
+
+    return (
+      job?.status === "waiting" &&
+      job.spec.minimum > freeCards(after).length &&
+      before.jobs.get(id)?.reserved !== true
+    );
+  };
+
   const named = new Set(
     [...recalls(events), ...events.filter(Event.guards.JobPaused)].flatMap(
       ({ wantedBy }) =>
-        wantedBy !== null &&
-        after.jobs.get(wantedBy)?.status === "waiting" &&
-        before.jobs.get(wantedBy)?.reserved !== true
-          ? [wantedBy]
-          : []
+        wantedBy !== null && isStillCollecting(wantedBy) ? [wantedBy] : []
     )
   );
 
@@ -478,6 +494,29 @@ const roomFor = (
   );
 };
 
+const isOutOfReach = ({ after, now }: Batch, loser: LedgerJob) => {
+  const mine = priorityOf(after, loser, now);
+
+  const taken = sumOver(runningIn(after), (job) => {
+    const theirs = priorityOf(after, job, now);
+
+    if (theirs > mine) {
+      return job.spec.maximum;
+    }
+
+    return theirs < mine && job.spec.pausable ? 0 : job.spec.minimum;
+  });
+
+  const ahead = lineIn(after, now).filter(
+    (job) => job !== loser && priorityOf(after, job, now) > mine
+  );
+
+  return (
+    onlineCount(after) - taken - sumOver(ahead, reservedFor) <
+    loser.spec.minimum
+  );
+};
+
 const wasNeeded = (batch: Batch, loser: LedgerJob) => {
   const { after, events, now } = batch;
   const line = lineIn(after, now).filter((job) => job !== loser);
@@ -521,7 +560,7 @@ const isTrueLoss = (
   }
 
   if (reason === "taken") {
-    return wasNeeded(batch, loser);
+    return wasNeeded(batch, loser) || isOutOfReach(batch, loser);
   }
 
   const canShrink =

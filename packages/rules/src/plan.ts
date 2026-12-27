@@ -303,9 +303,15 @@ class Round {
   }
 
   run(): readonly RatioEvent[] {
+    const change = this.admitAbove(Number.NEGATIVE_INFINITY);
+
+    return change.length > 0 ? change : this.#events;
+  }
+
+  admitAbove(limit: number): readonly RatioEvent[] {
     const priorities = new Set(
-      [...this.#board.runners, ...this.#board.waiters].map(
-        ({ priority }) => priority
+      [...this.#board.runners, ...this.#board.waiters].flatMap(({ priority }) =>
+        priority > limit ? [priority] : []
       )
     );
 
@@ -321,7 +327,7 @@ class Round {
       this.#lend(priority);
     }
 
-    return this.#events;
+    return [];
   }
 
   #repay({ priority }: Waiter): readonly RatioEvent[] {
@@ -620,38 +626,49 @@ export const plan = (
 
   const { turn } = state;
   const changes = checkReserved(board, { at: now, shortReason, turn });
+  const round = new Round(board, turn, now);
 
-  return changes.length > 0 ? changes : new Round(board, turn, now).run();
+  if (changes.length === 0) {
+    return round.run();
+  }
+
+  const last = reservedIn(board).at(-1);
+
+  const moreImportant =
+    last !== undefined && changes.some(Event.guards.JobPaused)
+      ? round.admitAbove(last.priority)
+      : [];
+
+  return moreImportant.length > 0 ? moreImportant : changes;
 };
 
 export const mostRounds = ({ cards, jobs }: State) =>
   4 * (jobs.length + cards.length) + 8;
 
-const withoutMadeGood = (events: readonly RatioEvent[]) => {
-  const dropped = new Set<RatioEvent>();
+const isAboutKept = Event.isAnyOf(["CardsReserved", "ReservationLost"]);
 
-  for (const [index, lost] of events.entries()) {
-    if (Event.guards.ReservationLost(lost)) {
-      const madeGood = events
-        .slice(index)
-        .find(
-          (event) =>
-            (Event.guards.CardsReserved(event) ||
-              Event.guards.JobStarted(event)) &&
-            event.jobId === lost.jobId
-        );
+const withNetChanges = (events: readonly RatioEvent[]) => {
+  const started = new Set(
+    events.flatMap((event) =>
+      Event.guards.JobStarted(event) ? [event.jobId] : []
+    )
+  );
 
-      if (madeGood !== undefined) {
-        dropped.add(lost);
-      }
+  const changes = events.filter(isAboutKept);
 
-      if (madeGood !== undefined && Event.guards.CardsReserved(madeGood)) {
-        dropped.add(madeGood);
-      }
-    }
-  }
+  const net = new Set(
+    changes.filter((change) => {
+      const own = changes.filter(({ jobId }) => jobId === change.jobId);
+      const isUndone = own.length % 2 === 0;
 
-  return events.filter((event) => !dropped.has(event));
+      const isMadeGood =
+        Event.guards.ReservationLost(change) && started.has(change.jobId);
+
+      return change === own.at(-1) && !isUndone && !isMadeGood;
+    })
+  );
+
+  return events.filter((event) => !isAboutKept(event) || net.has(event));
 };
 
 export const settle = (
@@ -674,7 +691,7 @@ export const settle = (
     current = replay(current, next);
   }
 
-  return withoutMadeGood(events);
+  return withNetChanges(events);
 };
 
 export const explainIdle = (state: State, now: number) => {

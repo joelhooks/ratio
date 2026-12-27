@@ -20,6 +20,7 @@ import {
   neverFlaps,
   oneCollector,
   oneHolder,
+  pausedForSomebody,
   restsWell,
   sizes,
   truthfulLosses,
@@ -119,6 +120,7 @@ describe("five priorities, with cards on their way back", () => {
         littleTaken,
         cheapestPaused,
         oneCollector,
+        pausedForSomebody,
         neverFlaps,
         truthfulLosses,
       ]) {
