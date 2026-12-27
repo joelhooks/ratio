@@ -414,10 +414,19 @@ export const offlineAsked = ({ after }: Batch) =>
 
 export const neverFlaps = ({ events }: Batch) => {
   const gaveUp = new Set<string>();
+  const lostCard = new Set<string>();
 
   return events.filter(Event.guards.CardsReserved).flatMap((event) => {
     if (event.reason === "out-of-reach") {
       gaveUp.add(event.jobId);
+    }
+
+    if (event.reason === "card-offline" && lostCard.has(event.jobId)) {
+      return [`${event.jobId} lost the same kept cards twice`];
+    }
+
+    if (event.reason === "card-offline") {
+      lostCard.add(event.jobId);
     }
 
     return event.reason === "kept" && gaveUp.has(event.jobId)

@@ -191,7 +191,7 @@ const lentAbove = (runners: readonly Runner[], { priority }: Waiter) =>
     )
     .reduce(
       (total, { job, keeps }) =>
-        total + Math.max(0, keeps.length - job.minimum),
+        total + Math.max(0, Math.min(keeps.length, job.maximum) - job.minimum),
       0
     );
 

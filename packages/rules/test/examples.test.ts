@@ -176,6 +176,23 @@ describe("cards kept for the job somebody was paused for", () => {
     ).toMatchObject({ jobId: "model", reason: "out-of-reach" });
   });
 
+  it("are kept once when a more important job shrinks at the same moment", () => {
+    const play = begin(8);
+    send(play, submit("top", [4, 7], { priority: 2 }));
+    send(play, submit("model", [2, 2], { priority: 1 }));
+    send(play, submit("render", [1, 1], pausable));
+
+    const events = send(play, resize("top", 4, 6));
+
+    expect(
+      isRefusal(events) ? [] : events.filter(Event.guards.CardsReserved)
+    ).toMatchObject([{ count: 2, jobId: "model", reason: "kept" }]);
+
+    letGo(play);
+    expect(cardsOf(play, "top")).toBe(6);
+    expect(cardsOf(play, "model")).toBe(2);
+  });
+
   it("the rest go free when the job asks for less", () => {
     const play = begin(3);
     send(play, submit("render", [3, 3], pausable));
